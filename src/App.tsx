@@ -40,6 +40,7 @@ import {
 } from './utils/treeLayout';
 import {
   generateTimelineTicks,
+  computeGenerationChronologyLines,
   extractBirthYear,
   yearToY,
   DEFAULT_START_YEAR,
@@ -971,6 +972,11 @@ export default function App() {
     return { timelineTicks: ticks, startYear: minYear };
   }, [settledTree.persons]);
 
+  const generationLines = useMemo(
+    () => computeGenerationChronologyLines(settledTree.persons, CARD_WIDTH, CARD_HEIGHT),
+    [settledTree.persons]
+  );
+
   // Calculate stats
   const personCount = Object.keys(settledTree.persons).length;
   const generationsMap = useMemo(() => {
@@ -1391,6 +1397,12 @@ export default function App() {
     () => Object.values(tree.persons).filter((p) => Boolean(p.isGhost)),
     [tree.persons]
   );
+
+  useEffect(() => {
+    if (!isAdmin && openHudTray === 'ghost') {
+      setOpenHudTray(null);
+    }
+  }, [isAdmin, openHudTray]);
 
   const blankScreenshotPersons = useMemo(
     () => Object.values(tree.persons).filter((p) => Boolean(p.isBlankScreenshot)),
@@ -2690,6 +2702,7 @@ export default function App() {
         {showTimeline && (
           <TimelineRuler
             ticks={timelineTicks}
+            generationLines={generationLines}
             viewportY={viewport.y}
             zoom={viewport.zoom}
             trackRef={timelineTrackRef}
@@ -2715,6 +2728,7 @@ export default function App() {
           {showTimeline && (
             <CanvasTimelineGuidelines
               ticks={timelineTicks}
+              generationLines={generationLines}
               selectedPerson={selectedPerson}
               allPersons={tree.persons}
             />
@@ -3114,7 +3128,7 @@ export default function App() {
           const canShowReturnBreadcrumb = hasCrossTreeReturn || hasSameTreeReturn;
 
           if (
-            ghostPersons.length === 0 &&
+            (!isAdmin || ghostPersons.length === 0) &&
             blankScreenshotPersons.length === 0 &&
             !canShowReturnBreadcrumb &&
             selectedClanFilter === null
@@ -3126,10 +3140,10 @@ export default function App() {
             <div
               data-hud-tray="true"
               className={`absolute top-4 ${
-                showTimeline ? 'left-20' : 'left-4'
+                showTimeline ? 'left-24 sm:left-28' : 'left-4'
               } z-20 flex flex-wrap items-center gap-2 pointer-events-none`}
             >
-              {ghostPersons.length > 0 && (
+              {isAdmin && ghostPersons.length > 0 && (
                 <div className="relative pointer-events-auto">
                   <button
                     type="button"

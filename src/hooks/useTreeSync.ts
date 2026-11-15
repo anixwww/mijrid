@@ -805,6 +805,34 @@ export function useTreeSync({
     };
   }, [isAdminRef]);
 
+  // Periodic 5-minute local autosave (Admin safety checkpoint)
+  useEffect(() => {
+    if (!isAdmin) return;
+    const LOCAL_AUTOSAVE_INTERVAL_MS = 5 * 60 * 1000;
+    const intervalId = setInterval(() => {
+      if (!isAdminRef.current || !hasLoadedFromServer.current) return;
+      if (isGuestLinkRouteRef.current || isDraggingCardRef.current) return;
+
+      const snapshot = pendingDirtySnapshotRef.current || treeRef.current;
+      if (!snapshot || !snapshot.id) return;
+
+      const saved = saveTreeLocally(snapshot, false);
+      if (saved) {
+        pendingDirtySnapshotRef.current = null;
+        const online = typeof navigator !== 'undefined' ? navigator.onLine : true;
+        setIsServerConnected(online);
+        setSyncStatus(online ? 'synced' : 'offline');
+        setLastSavedTime(new Date());
+        logDatabase('Періодичне локальне автозбереження (раз на 5 хв)', {
+          treeId: saved.id,
+          personCount: Object.keys(saved.persons || {}).length,
+        });
+      }
+    }, LOCAL_AUTOSAVE_INTERVAL_MS);
+
+    return () => clearInterval(intervalId);
+  }, [isAdmin, isAdminRef, isDraggingCardRef]);
+
   useEffect(() => {
     if (isInitialMount.current) {
       isInitialMount.current = false;

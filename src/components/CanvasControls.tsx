@@ -10,6 +10,7 @@ import {
   EyeOff,
   BookMarked,
   Calculator,
+  History,
 } from 'lucide-react';
 import { Person } from '../types/tree';
 import { BlindSpotFilterMode, BLIND_SPOT_FILTER_LABELS } from '../utils/archiveAnalysis';
@@ -56,6 +57,8 @@ interface CanvasControlsProps {
 export const CanvasControls: React.FC<CanvasControlsProps> = ({
   isAdmin = false,
   onCenterOnFirstPerson,
+  showTimeline,
+  onToggleTimeline,
   showMiniMap,
   onToggleMiniMap,
   persons,
@@ -208,6 +211,10 @@ export const CanvasControls: React.FC<CanvasControlsProps> = ({
     // 2. Persons from all other canvases
     allCanvases.forEach((canvas) => {
       if (canvas.treeId === normalizedCurrentTreeId) return;
+      if (!isAdmin) {
+        const normalizedTitle = (canvas.treeTitle || '').trim().toLowerCase();
+        if (normalizedTitle === 'нотатки' || normalizedTitle === 'стрілки') return;
+      }
       canvas.persons.forEach((p) => {
         entries.push({
           person: p,
@@ -219,7 +226,7 @@ export const CanvasControls: React.FC<CanvasControlsProps> = ({
     });
 
     return entries;
-  }, [persons, allCanvases, normalizedCurrentTreeId, currentTreeTitle]);
+  }, [persons, allCanvases, normalizedCurrentTreeId, currentTreeTitle, isAdmin]);
 
   // Filter persons across ALL canvases by name, patronymic, maiden name, nickname, house number, year, or year range
   const searchResult = useMemo(() => {
@@ -437,6 +444,34 @@ export const CanvasControls: React.FC<CanvasControlsProps> = ({
                 <span className={!isAdmin ? 'hidden sm:inline' : 'hidden md:inline'}>Міні-карта</span>
               </button>
             )}
+
+            {/* Chronology Generation Lines Toggle */}
+            <button
+              type="button"
+              onClick={onToggleTimeline}
+              className={`relative group h-11 min-w-[44px] px-3 sm:h-10 sm:min-w-[40px] sm:px-3 rounded-[14px] sm:rounded-xl transition-all cursor-pointer active:scale-95 flex items-center justify-center gap-1.5 font-semibold text-xs shrink-0 whitespace-nowrap border snap-start focus-visible:outline-2 focus-visible:outline-emerald-600 ${
+                showTimeline
+                  ? 'bg-stone-900 text-white border-stone-900 dark:bg-emerald-600 dark:border-emerald-500 shadow-2xs'
+                  : 'bg-stone-100 hover:bg-stone-200 text-stone-700 hover:text-stone-900 dark:bg-zinc-800 dark:hover:bg-zinc-700 dark:text-zinc-200 dark:hover:text-white border-transparent'
+              }`}
+              title={
+                showTimeline
+                  ? 'Сховати лінії хронології поколінь'
+                  : 'Показати лінії хронології поколінь на полотні'
+              }
+              aria-label="Хронологія"
+              aria-pressed={Boolean(showTimeline)}
+            >
+              <History
+                size={16.5}
+                className={`shrink-0 ${
+                  showTimeline
+                    ? 'text-emerald-300 dark:text-white'
+                    : 'text-stone-600 dark:text-zinc-300'
+                }`}
+              />
+              <span className={!isAdmin ? 'hidden sm:inline' : 'hidden md:inline'}>Хронологія</span>
+            </button>
 
           </div>
 

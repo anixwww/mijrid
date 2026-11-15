@@ -446,8 +446,7 @@ export const DetailsSidebar: React.FC<DetailsSidebarProps> = ({
   const linksTabCount =
     outgoingCross.length +
     incomingCross.length +
-    outgoingBranchLinks.length +
-    incomingBranchSources.length +
+    (isAdmin ? outgoingBranchLinks.length + incomingBranchSources.length : 0) +
     (person.reactions?.length || 0);
 
   return (
@@ -2038,8 +2037,8 @@ export const DetailsSidebar: React.FC<DetailsSidebarProps> = ({
             </div>
           )}
 
-          {/* SAME-CANVAS CARD LINKS SECTION */}
-          {(outgoingBranchLinks.length > 0 || incomingBranchSources.length > 0 || isAdmin) && (
+          {/* SAME-CANVAS CARD LINKS SECTION (Admin only) */}
+          {isAdmin && (
             <div className="bg-white dark:bg-zinc-900 rounded-2xl p-3.5 border border-stone-200/90 dark:border-zinc-800 shadow-2xs space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <h4 className="text-[11px] font-bold uppercase tracking-wider text-stone-700 dark:text-zinc-300 flex items-center gap-2">

@@ -549,9 +549,17 @@ export const TopNavbar: React.FC<TopNavbarProps> = ({
           >
             {canvasList
               .filter((tab) => {
-                if (!lockedSingleCanvas) return true;
                 const isMain = tab.isMain || tab.id === MAIN_TREE_ID;
-                return isMain ? isMainTree : tab.id === currentTreeId;
+                if (lockedSingleCanvas) {
+                  return isMain ? isMainTree : tab.id === currentTreeId;
+                }
+                if (!isAdmin && !isMain && tab.id !== currentTreeId) {
+                  const normalizedTitle = (tab.title || '').trim().toLowerCase();
+                  if (normalizedTitle === 'нотатки' || normalizedTitle === 'стрілки') {
+                    return false;
+                  }
+                }
+                return true;
               })
               .map((tab) => {
               const isMain = tab.isMain || tab.id === MAIN_TREE_ID;
