@@ -889,9 +889,12 @@ test('ensureWeeklyWinnersUpToDate skips weekKeys in dismissedWeeklyPoemKeys and 
   assert.strictEqual(db.weeklyProse.some((w) => w.weekKey === prevWeek.weekKey), false);
 });
 
-test('selectRadioStationRepertoire fills up to 10 top-liked plus least-played tracks (20 total) and preserves server rotation', async () => {
-  const { selectRadioStationRepertoire } = await import('../src/utils/radioRepertoire.ts');
+test('selectRadioStationRepertoire uses server daily playlist for everyone (including admin) and weighted seeded random only as fallback', async () => {
+  const { selectRadioStationRepertoire, computeWeightedDailyRepertoire } = await import(
+    '../src/utils/radioRepertoire.ts'
+  );
   const { buildAllRadioTracks } = await import('../src/utils/radioSelectors.ts');
+  const nowMs = Date.UTC(2026, 11, 2, 12, 0, 0);
   const baseTracks = Array.from({ length: 25 }, (_, i) => ({
     id: `tr-${String(i + 1).padStart(2, '0')}`,
     title: `Track ${i + 1}`,
@@ -904,79 +907,121 @@ test('selectRadioStationRepertoire fills up to 10 top-liked plus least-played tr
     playsCount: 0,
   }));
 
-  // With zero likes across all tracks, all 20 repertoire slots come from the least-played pool
-  const zeroLikesRep = selectRadioStationRepertoire(baseTracks, 'indie', '2026-12-01');
-  assert.strictEqual(zeroLikesRep.repertoireTracks.length, 20);
-  assert.strictEqual(zeroLikesRep.topLikedIds.size, 0);
-  assert.strictEqual(zeroLikesRep.leastPlayedIds.size, 20);
-
-  // Tracks with the fewest plays always beat higher-play tracks for non-top-liked slots
-  const playSkewedTracks = baseTracks.map((t, i) => ({
-    ...t,
-    likesCount: i === 2 || i === 5 ? 12 : 0, // 2 top-liked tracks -> 18 least-played slots
-    playsCount: i < 18 ? 1 : i === 18 ? 2 : i === 19 ? 3 : 25, // tr-01..tr-20 have 1..3 plays, tr-21..tr-25 have 25 plays
-  }));
-  const skewedRep = selectRadioStationRepertoire(playSkewedTracks, 'indie', '2026-12-01');
-  assert.strictEqual(skewedRep.repertoireTracks.length, 20);
-  assert.strictEqual(skewedRep.topLikedIds.size, 2);
-  assert.ok(skewedRep.topLikedIds.has('tr-03'));
-  assert.ok(skewedRep.topLikedIds.has('tr-06'));
-  assert.strictEqual(skewedRep.leastPlayedIds.size, 18);
-  // All 18 non-top-liked tracks with fewest plays (1..3) must be selected ahead of the 25-play tracks
-  for (let i = 0; i < 20; i += 1) {
-    const id = `tr-${String(i + 1).padStart(2, '0')}`;
-    if (id !== 'tr-03' && id !== 'tr-06') {
-      assert.ok(skewedRep.leastPlayedIds.has(id), `Expected low-play track ${id} in leastPlayedIds`);
-    }
-  }
-  assert.strictEqual(skewedRep.bucketById.has('tr-21'), false);
-  assert.strictEqual(skewedRep.bucketById.has('tr-25'), false);
-
-  // Same dateKey is deterministic regardless of input ordering; different days rotate tied 0-play tracks and ether order
-  const dayOneA = selectRadioStationRepertoire(baseTracks, 'indie', '2026-12-01');
+  // 1. Fallback weighted selection returns 20 tracks and is deterministic for a dateKey regardless of input order
+  const dayOneA = selectRadioStationRepertoire(baseTracks, 'indie', '2026-12-01', null, nowMs);
   const dayOneB = selectRadioStationRepertoire(
     [...baseTracks].reverse(),
     'indie',
-    '2026-12-01'
+    '2026-12-01',
+    null,
+    nowMs
   );
+  assert.strictEqual(dayOneA.repertoireTracks.length, 20);
   assert.deepStrictEqual(
     dayOneA.repertoireTracks.map((t) => t.id),
     dayOneB.repertoireTracks.map((t) => t.id)
   );
 
-  const seenLeastAcrossDays = new Set<string>();
-  const distinctEtherOrders = new Set<string>();
+  // Across multiple days, different dateKeys rotate all tracks and vary order instead of staying frozen
+  const seenAcrossDays = new Set<string>();
+  const distinctOrders = new Set<string>();
   for (let d = 1; d <= 14; d += 1) {
     const dateKey = `2026-12-${String(d).padStart(2, '0')}`;
-    const rep = selectRadioStationRepertoire(baseTracks, 'indie', dateKey);
-    for (const id of rep.leastPlayedIds) seenLeastAcrossDays.add(id);
-    distinctEtherOrders.add(rep.repertoireTracks.map((t) => t.id).join(','));
+    const rep = selectRadioStationRepertoire(baseTracks, 'indie', dateKey, null, nowMs);
+    for (const t of rep.repertoireTracks) seenAcrossDays.add(t.id);
+    distinctOrders.add(rep.repertoireTracks.map((t) => t.id).join(','));
   }
-  assert.ok(seenLeastAcrossDays.size > 20, 'Expected tied least-played pool to rotate across days');
-  assert.ok(distinctEtherOrders.size > 5, 'Expected daily ether track order to shuffle');
+  assert.ok(seenAcrossDays.size > 20, 'Expected weighted random fallback to rotate across all 25 tracks');
+  assert.ok(distinctOrders.size > 5, 'Expected daily seeded selection order to vary across days');
 
-  // Non-admin client receives server tracks without playsCount and preserves server least-played assignments
-  const firestoreStripped = playSkewedTracks.map(({ playsCount: _omit, ...rest }) => rest);
-  const serverPublicTracks = playSkewedTracks.map(({ playsCount: _omit, ...rest }) => ({
-    ...rest,
-    inRepertoire: skewedRep.bucketById.has(rest.id),
-    repertoireBucket: skewedRep.bucketById.get(rest.id) ?? null,
+  // 2. Weighted scoring favors high likes, fewer plays, and higher days_since_last_play while letting unplayed tracks move
+  const recentIso = new Date(nowMs).toISOString();
+  const staleIso = new Date(nowMs - 30 * 86_400_000).toISOString();
+  const biasedTracks = baseTracks.map((t, i) => ({
+    ...t,
+    likesCount: i < 3 ? 20 : 0,
+    playsCount: i < 3 ? 2 : i < 8 ? 0 : 120,
+    lastPlayedAt: i < 8 ? staleIso : recentIso,
   }));
-  const clientMerged = buildAllRadioTracks(
+  let hotAndFreshHits = 0;
+  let staleHeavyPlayHits = 0;
+  for (let d = 1; d <= 30; d += 1) {
+    const rep = computeWeightedDailyRepertoire(
+      biasedTracks,
+      'indie',
+      `2026-12-${String(d).padStart(2, '0')}`,
+      nowMs
+    );
+    for (const id of ['tr-01', 'tr-04']) {
+      if (rep.bucketById.has(id)) hotAndFreshHits += 1;
+    }
+    for (const id of ['tr-24', 'tr-25']) {
+      if (rep.bucketById.has(id)) staleHeavyPlayHits += 1;
+    }
+  }
+  assert.ok(
+    hotAndFreshHits > staleHeavyPlayHits,
+    `Expected liked/fresh tracks (${hotAndFreshHits}) to appear more often than overplayed recent tracks (${staleHeavyPlayHits})`
+  );
+
+  // 3. Server daily playlist & server annotations are NEVER overridden by client recomputation (even for admin with playsCount)
+  const serverPlaylist = {
+    dateKey: '2026-12-01',
+    station: 'indie' as const,
+    trackIds: ['tr-25', 'tr-24', 'tr-01'],
+  };
+  const adminWithServerPlaylist = selectRadioStationRepertoire(
+    biasedTracks,
+    'indie',
+    '2026-12-01',
+    serverPlaylist,
+    nowMs
+  );
+  assert.deepStrictEqual(
+    adminWithServerPlaylist.repertoireTracks.map((t) => t.id),
+    ['tr-25', 'tr-24', 'tr-01']
+  );
+
+  // buildAllRadioTracks preserves server playlist & server inRepertoire even when playsCount is present (admin)
+  const serverAnnotatedWithPlays = biasedTracks.map((t) => ({
+    ...t,
+    inRepertoire: t.id === 'tr-25' || t.id === 'tr-01',
+    repertoireBucket: (t.id === 'tr-25' ? 'random' : t.id === 'tr-01' ? 'top_liked' : null) as
+      | 'random'
+      | 'top_liked'
+      | null,
+  }));
+  const firestoreStripped = biasedTracks.map(({ playsCount: _omit, lastPlayedAt: _omitLp, ...rest }) => rest);
+  const adminMerged = buildAllRadioTracks(
     firestoreStripped,
     true,
-    serverPublicTracks,
+    serverAnnotatedWithPlays,
     null,
-    '2026-12-01'
+    '2026-12-01',
+    { indie: serverPlaylist }
+  );
+  assert.strictEqual(adminMerged.find((t) => t.id === 'tr-25')?.inRepertoire, true);
+  assert.strictEqual(adminMerged.find((t) => t.id === 'tr-24')?.inRepertoire, true);
+  assert.strictEqual(adminMerged.find((t) => t.id === 'tr-02')?.inRepertoire, false);
+  assert.strictEqual(adminMerged.find((t) => t.id === 'tr-25')?.playsCount, 120);
+
+  // Regular client without playsCount gets server repertoire and never sees playsCount or lastPlayedAt
+  const publicServerTracks = serverAnnotatedWithPlays.map(({ playsCount: _omit, lastPlayedAt: _omitLp, ...rest }) => rest);
+  const guestMerged = buildAllRadioTracks(
+    firestoreStripped,
+    true,
+    publicServerTracks,
+    null,
+    '2026-12-01',
+    { indie: serverPlaylist }
   );
   assert.strictEqual(
-    clientMerged.some((t) => typeof t.playsCount === 'number'),
+    guestMerged.some((t) => typeof t.playsCount === 'number' || Boolean(t.lastPlayedAt)),
     false,
-    'Non-admin client merged tracks must never contain playsCount'
+    'Non-admin client merged tracks must never contain playsCount or lastPlayedAt'
   );
-  assert.strictEqual(clientMerged.find((t) => t.id === 'tr-25')?.inRepertoire, false);
-  assert.strictEqual(clientMerged.find((t) => t.id === 'tr-01')?.inRepertoire, true);
-  assert.strictEqual(clientMerged.find((t) => t.id === 'tr-01')?.repertoireBucket, 'least_played');
+  assert.strictEqual(guestMerged.find((t) => t.id === 'tr-25')?.inRepertoire, true);
+  assert.strictEqual(guestMerged.find((t) => t.id === 'tr-02')?.inRepertoire, false);
 });
 
 test('Readers and admins can update existing ratings for poems and prose without duplicate votes or weekly logs', async () => {
@@ -2182,14 +2227,22 @@ test('Notification bells: Admin colored indicators (yellow/red/white), auth guar
   }
 });
 
-test('Radio play tracking persists counts silently for non-admins, exposes playsCount to admins, and boosts least-played tracks in rotation', async () => {
+test('Radio daily playlist persists once per Europe/Kyiv dateKey, keeps same-day lineup frozen for all clients on counter updates, and updates next day', async () => {
   const { saveDatabase } = await import('./db.ts');
   const { issueGuestSessionToken } = await import('./auth.ts');
-  const { buildRadioTracksWithRepertoire } = await import('./catalog.ts');
+  const {
+    buildRadioDailyPlaylistsMap,
+    buildRadioTracksWithRepertoire,
+    resetCatalogResponseCaches,
+  } = await import('./catalog.ts');
+  const { loadSiteDatabaseFromSqlite } = await import('./sqliteStore.ts');
+  const { getRadioDailyDateKey } = await import('../src/utils/radioRepertoire.ts');
 
   const db = ensureDatabase();
   const originalRadioTracks = structuredClone(db.radioTracks);
   const originalRadioPlayCounts = structuredClone(db.radioPlayCounts || {});
+  const originalRadioLastPlayedAt = structuredClone(db.radioLastPlayedAt || {});
+  const originalRadioDailyPlaylists = structuredClone(db.radioDailyPlaylists || {});
   const originalAccounts = [...db.guestAccounts];
   const prevDisableTestBypass = process.env.DISABLE_DEV_AUTH_BYPASS;
   process.env.DISABLE_DEV_AUTH_BYPASS = '1';
@@ -2202,12 +2255,12 @@ test('Radio play tracking persists counts silently for non-admins, exposes plays
     passwordHash: 'hash',
     createdAt: nowIso,
     updatedAt: nowIso,
-    likedPoemIds: [],
-    likedRadioTrackIds: [],
+    likedPoemIds: [] as string[],
+    likedRadioTrackIds: [] as string[],
     provider: 'google' as const,
   };
 
-  const testTracks = Array.from({ length: 22 }, (_, i) => ({
+  const testTracks = Array.from({ length: 26 }, (_, i) => ({
     id: `rad-play-test-${String(i + 1).padStart(2, '0')}`,
     title: `Radio Track ${i + 1}`,
     artist: 'Tester',
@@ -2220,10 +2273,13 @@ test('Radio play tracking persists counts silently for non-admins, exposes plays
   db.guestAccounts = [...originalAccounts, listener];
   db.radioTracks = testTracks;
   db.radioPlayCounts = {};
-  // Give 20 tracks a high play count (50) and leave two tracks (01 & 02) with 0 plays
+  db.radioLastPlayedAt = {};
+  db.radioDailyPlaylists = {};
   for (let i = 2; i < testTracks.length; i += 1) {
     db.radioPlayCounts[testTracks[i].id] = 50;
+    db.radioLastPlayedAt[testTracks[i].id] = nowIso;
   }
+  resetCatalogResponseCaches();
   saveDatabase(db, { flushDelayMs: 0, slices: ['radio', 'community'], bumpCatalogRevision: true });
 
   const app = express();
@@ -2237,8 +2293,33 @@ test('Radio play tracking persists counts silently for non-admins, exposes plays
     assert.ok(address && typeof address === 'object');
     const baseUrl = `http://127.0.0.1:${address.port}`;
     const listenerToken = issueGuestSessionToken(listener, 'google');
+    const todayKey = getRadioDailyDateKey();
 
-    // 1. Unauthenticated / cross-origin play tracking rejected
+    // 1. Public catalog builds today's playlist once and persists { dateKey, station, trackIds[] } in SQLite
+    const initialCatalogRes = await fetch(`${baseUrl}/api/catalog`);
+    assert.strictEqual(initialCatalogRes.status, 200);
+    const initialCatalogJson = (await initialCatalogRes.json()) as {
+      radioTracks: Array<{ id: string; playsCount?: number; lastPlayedAt?: string; inRepertoire?: boolean }>;
+      radioDailyPlaylists?: {
+        indie?: { dateKey: string; station: string; trackIds: string[] };
+      };
+    };
+    const todayPlaylist = initialCatalogJson.radioDailyPlaylists?.indie;
+    assert.ok(todayPlaylist, 'Expected public /api/catalog to include radioDailyPlaylists.indie');
+    assert.strictEqual(todayPlaylist.dateKey, todayKey);
+    assert.strictEqual(todayPlaylist.station, 'indie');
+    assert.strictEqual(todayPlaylist.trackIds.length, 20);
+    assert.strictEqual(
+      initialCatalogJson.radioTracks.some((t) => t.playsCount !== undefined || t.lastPlayedAt !== undefined),
+      false,
+      'Public /api/catalog must never expose playsCount or lastPlayedAt'
+    );
+
+    const reloadedBeforePlays = loadSiteDatabaseFromSqlite();
+    const persistedToday = reloadedBeforePlays.radioDailyPlaylists?.[`${todayKey}:indie`];
+    assert.deepStrictEqual(persistedToday, todayPlaylist);
+
+    // 2. Unauthenticated / cross-origin / 404 play tracking rejected
     const unauthPlay = await fetch(`${baseUrl}/api/radio/tracks/rad-play-test-01/play`, {
       method: 'POST',
       headers: { Origin: baseUrl },
@@ -2254,7 +2335,6 @@ test('Radio play tracking persists counts silently for non-admins, exposes plays
     });
     assert.strictEqual(crossOriginPlay.status, 403);
 
-    // 2. Non-existent track returns 404
     const missingPlay = await fetch(`${baseUrl}/api/radio/tracks/nonexistent-track-id/play`, {
       method: 'POST',
       headers: {
@@ -2264,7 +2344,7 @@ test('Radio play tracking persists counts silently for non-admins, exposes plays
     });
     assert.strictEqual(missingPlay.status, 404);
 
-    // 3. Valid play increments count internally while omitting playsCount for regular user
+    // 3. Valid play increments count + lastPlayedAt silently while omitting private stats for non-admin
     const playRes1 = await fetch(`${baseUrl}/api/radio/tracks/rad-play-test-01/play`, {
       method: 'POST',
       headers: {
@@ -2277,8 +2357,8 @@ test('Radio play tracking persists counts silently for non-admins, exposes plays
     assert.strictEqual(playJson1.ok, true);
     assert.strictEqual('playsCount' in playJson1, false);
     assert.strictEqual(db.radioPlayCounts['rad-play-test-01'], 1);
+    assert.ok(db.radioLastPlayedAt?.['rad-play-test-01']);
 
-    // Second play succeeds within per-track burst window (2/min); third call is rate-capped silently
     await fetch(`${baseUrl}/api/radio/tracks/rad-play-test-01/play`, {
       method: 'POST',
       headers: { Origin: baseUrl, Authorization: `Bearer ${listenerToken}` },
@@ -2289,54 +2369,72 @@ test('Radio play tracking persists counts silently for non-admins, exposes plays
     });
     assert.strictEqual(db.radioPlayCounts['rad-play-test-01'], 2);
 
-    // 4. Non-admin /api/radio & /api/catalog omit playsCount completely, while preserving least-played rotation
+    // 4. Counters mutated today MUST NOT alter today's playlist for guests OR admins
+    const offPlaylistTrack = testTracks.find((t) => !todayPlaylist.trackIds.includes(t.id));
+    assert.ok(offPlaylistTrack, 'Expected at least one off-playlist track out of 26');
+    for (const activeId of todayPlaylist.trackIds) {
+      db.radioPlayCounts[activeId] = 999;
+      db.radioLastPlayedAt[activeId] = new Date().toISOString();
+    }
+    db.radioPlayCounts[offPlaylistTrack.id] = 0;
+    delete db.radioLastPlayedAt[offPlaylistTrack.id];
+    listener.likedRadioTrackIds = [offPlaylistTrack.id];
+
     const guestRadioRes = await fetch(`${baseUrl}/api/radio`, {
       headers: { Authorization: `Bearer ${listenerToken}` },
     });
     assert.strictEqual(guestRadioRes.status, 200);
     const guestRadioJson = (await guestRadioRes.json()) as {
-      tracks: Array<{ id: string; inRepertoire?: boolean; repertoireBucket?: string | null; playsCount?: number }>;
+      tracks: Array<{ id: string; inRepertoire?: boolean; playsCount?: number; lastPlayedAt?: string }>;
+      dailyPlaylists?: { indie?: { dateKey: string; trackIds: string[] } };
     };
-    assert.strictEqual(guestRadioJson.tracks.length, 22);
+    assert.strictEqual(guestRadioJson.tracks.length, 26);
     assert.strictEqual(
-      guestRadioJson.tracks.some((t) => t.playsCount !== undefined),
+      guestRadioJson.tracks.some((t) => t.playsCount !== undefined || t.lastPlayedAt !== undefined),
       false,
-      'Authenticated regular users must never see playsCount'
+      'Authenticated regular users must never see playsCount or lastPlayedAt'
     );
-    const track01Guest = guestRadioJson.tracks.find((t) => t.id === 'rad-play-test-01');
-    const track02Guest = guestRadioJson.tracks.find((t) => t.id === 'rad-play-test-02');
-    assert.strictEqual(track01Guest?.inRepertoire, true);
-    assert.strictEqual(track01Guest?.repertoireBucket, 'least_played');
-    assert.strictEqual(track02Guest?.inRepertoire, true);
-    assert.strictEqual(track02Guest?.repertoireBucket, 'least_played');
-
-    const publicCatalogRes = await fetch(`${baseUrl}/api/catalog`);
-    assert.strictEqual(publicCatalogRes.status, 200);
-    const publicCatalogJson = (await publicCatalogRes.json()) as {
-      radioTracks: Array<{ playsCount?: number }>;
-    };
-    assert.strictEqual(
-      publicCatalogJson.radioTracks.some((t) => t.playsCount !== undefined),
-      false,
-      'Public /api/catalog must never expose playsCount'
+    assert.deepStrictEqual(
+      guestRadioJson.dailyPlaylists?.indie?.trackIds,
+      todayPlaylist.trackIds,
+      'Same-day counter mutations must not mutate today playlist for regular users'
     );
 
-    // 5. Admin view (includeAdminStats=true) sees exact counts and least-played exclusion when counts rise
-    const adminTracksBefore = buildRadioTracksWithRepertoire(db, true, listener, true);
-    assert.strictEqual(adminTracksBefore.find((t) => t.id === 'rad-play-test-01')?.playsCount, 2);
-    assert.strictEqual(adminTracksBefore.find((t) => t.id === 'rad-play-test-03')?.playsCount, 50);
+    const adminTracksSameDay = buildRadioTracksWithRepertoire(db, true, listener, true, todayKey);
+    assert.strictEqual(adminTracksSameDay.find((t) => t.id === offPlaylistTrack.id)?.playsCount, 0);
+    assert.strictEqual(
+      adminTracksSameDay.find((t) => t.id === todayPlaylist.trackIds[0])?.playsCount,
+      999
+    );
+    assert.strictEqual(
+      adminTracksSameDay.find((t) => t.id === offPlaylistTrack.id)?.inRepertoire,
+      false,
+      'Admin view must read the exact same frozen daily playlist today even after counter updates'
+    );
+    assert.strictEqual(
+      adminTracksSameDay.find((t) => t.id === todayPlaylist.trackIds[0])?.inRepertoire,
+      true
+    );
 
-    // Push tracks 01 & 02 above the rest (100 plays each); now 01 & 02 drop out of the 20-track rotation
-    db.radioPlayCounts['rad-play-test-01'] = 100;
-    db.radioPlayCounts['rad-play-test-02'] = 100;
-    const adminTracksAfter = buildRadioTracksWithRepertoire(db, true, listener, true);
-    assert.strictEqual(adminTracksAfter.find((t) => t.id === 'rad-play-test-01')?.inRepertoire, false);
-    assert.strictEqual(adminTracksAfter.find((t) => t.id === 'rad-play-test-02')?.inRepertoire, false);
-    assert.strictEqual(adminTracksAfter.find((t) => t.id === 'rad-play-test-03')?.inRepertoire, true);
+    // 5. Tomorrow's dateKey generates a fresh playlist in SQLite reflecting updated counters
+    const tomorrowMs = Date.now() + 86_400_000;
+    const tomorrowKey = getRadioDailyDateKey(tomorrowMs);
+    const tomorrowPlaylists = buildRadioDailyPlaylistsMap(db, tomorrowKey, { nowMs: tomorrowMs });
+    assert.strictEqual(tomorrowPlaylists.indie.dateKey, tomorrowKey);
+    assert.strictEqual(tomorrowPlaylists.indie.trackIds.length, 20);
+    assert.notDeepStrictEqual(tomorrowPlaylists.indie.trackIds, todayPlaylist.trackIds);
+    const reloadedTomorrow = loadSiteDatabaseFromSqlite();
+    assert.deepStrictEqual(
+      reloadedTomorrow.radioDailyPlaylists?.[`${tomorrowKey}:indie`],
+      tomorrowPlaylists.indie
+    );
   } finally {
     db.radioTracks = originalRadioTracks;
     db.radioPlayCounts = originalRadioPlayCounts;
+    db.radioLastPlayedAt = originalRadioLastPlayedAt;
+    db.radioDailyPlaylists = originalRadioDailyPlaylists;
     db.guestAccounts = originalAccounts;
+    resetCatalogResponseCaches();
     saveDatabase(db, { flushDelayMs: 0, slices: ['radio', 'community'], bumpCatalogRevision: true });
     if (prevDisableTestBypass === undefined) {
       delete process.env.DISABLE_DEV_AUTH_BYPASS;

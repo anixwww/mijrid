@@ -544,10 +544,17 @@ export interface RadioTrack {
   addedAt: string;
   likesCount?: number;
   playsCount?: number;
+  lastPlayedAt?: string;
   isLiked?: boolean;
   inRepertoire?: boolean;
   repertoireBucket?: 'top_liked' | 'least_played' | 'newest' | 'random' | null;
   sourceLabel?: string;
+}
+
+export interface RadioDailyPlaylist {
+  dateKey: string;
+  station: RadioStationId;
+  trackIds: string[];
 }
 
 
@@ -665,6 +672,7 @@ export interface CatalogResponse extends HomePayload {
   blog: BlogPost[];
   products: StoreProduct[];
   radioTracks?: RadioTrack[];
+  radioDailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>;
   weeklyMusicSelections?: WeeklyMusicSelection[];
   weeklyPoems?: WeeklyPoemWinner[];
   weeklyProse?: WeeklyProseWinner[];

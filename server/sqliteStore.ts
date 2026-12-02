@@ -281,6 +281,8 @@ function runOneTimeMigrationIfNeeded(db: DatabaseSync): void {
       chatReports: rawStore?.chatReports ?? [],
       radioTracks: rawStore?.radioTracks ?? seeded.radioTracks,
       radioPlayCounts: rawStore?.radioPlayCounts ?? {},
+      radioLastPlayedAt: rawStore?.radioLastPlayedAt ?? {},
+      radioDailyPlaylists: rawStore?.radioDailyPlaylists ?? {},
       monthlySelections: rawStore?.monthlySelections ?? [],
       weeklyMusicSelections: rawStore?.weeklyMusicSelections ?? [],
       weeklyVoteLog: rawStore?.weeklyVoteLog ?? [],
@@ -367,6 +369,8 @@ function runOneTimeMigrationIfNeeded(db: DatabaseSync): void {
           return {
             radioTracks: dbObj.radioTracks,
             radioPlayCounts: dbObj.radioPlayCounts ?? {},
+            radioLastPlayedAt: dbObj.radioLastPlayedAt ?? {},
+            radioDailyPlaylists: dbObj.radioDailyPlaylists ?? {},
             monthlySelections: dbObj.monthlySelections,
             weeklyMusicSelections: dbObj.weeklyMusicSelections,
             weeklyMusicViews: dbObj.weeklyMusicViews ?? {},
@@ -610,6 +614,8 @@ function getSlicePayload(key: DbSliceKey, dbObj: SiteDatabase): unknown {
       return {
         radioTracks: dbObj.radioTracks,
         radioPlayCounts: dbObj.radioPlayCounts ?? {},
+        radioLastPlayedAt: dbObj.radioLastPlayedAt ?? {},
+        radioDailyPlaylists: dbObj.radioDailyPlaylists ?? {},
         monthlySelections: dbObj.monthlySelections,
         weeklyMusicSelections: dbObj.weeklyMusicSelections,
         weeklyMusicViews: dbObj.weeklyMusicViews ?? {},

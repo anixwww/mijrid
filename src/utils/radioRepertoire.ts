@@ -1,9 +1,21 @@
-import type { Poem, RadioStationId, RadioTrack, WeeklyMusicSelection } from '../types.ts';
+import type {
+  Poem,
+  RadioDailyPlaylist,
+  RadioStationId,
+  RadioTrack,
+  WeeklyMusicSelection,
+} from '../types.ts';
 
 export const RADIO_TOP_LIKED_LIMIT = 10;
 export const RADIO_LEAST_PLAYED_LIMIT = 10;
 export const RADIO_NEWEST_ADMIN_LIMIT = RADIO_LEAST_PLAYED_LIMIT;
 export const RADIO_REPERTOIRE_TARGET = RADIO_TOP_LIKED_LIMIT + RADIO_LEAST_PLAYED_LIMIT;
+
+export const RADIO_SCORE_WEIGHT_LIKES = 0.4;
+export const RADIO_SCORE_WEIGHT_PLAYS = 0.35;
+export const RADIO_SCORE_WEIGHT_STALENESS = 0.25;
+export const RADIO_SCORE_FLOOR = 0.05;
+export const RADIO_STALENESS_CAP_DAYS = 30;
 
 export type RadioRepertoireBucket = 'top_liked' | 'least_played' | 'random' | 'newest';
 
@@ -31,7 +43,7 @@ export function getRadioDailyDateKey(now: Date | number = Date.now()): string {
   }
 }
 
-function fnv1a32(value: string): number {
+export function fnv1a32(value: string): number {
   let hash = 0x811c9dc5;
   for (let i = 0; i < value.length; i += 1) {
     hash ^= value.charCodeAt(i);
@@ -40,7 +52,7 @@ function fnv1a32(value: string): number {
   return hash >>> 0;
 }
 
-function mulberry32(seed: number): () => number {
+export function mulberry32(seed: number): () => number {
   let state = seed >>> 0;
   return () => {
     state = (state + 0x6d2b79f5) >>> 0;
@@ -50,19 +62,9 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-function shuffleTracksWithSeed(tracks: readonly RadioTrack[], seed: string): RadioTrack[] {
-  const canonical = [...tracks].sort((a, b) => a.id.localeCompare(b.id));
-  const rng = mulberry32(fnv1a32(seed));
-  for (let i = canonical.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(rng() * (i + 1));
-    [canonical[i], canonical[j]] = [canonical[j], canonical[i]];
-  }
-  return canonical;
-}
-
-function parseAddedAtMs(addedAt?: string): number {
-  if (!addedAt) return 0;
-  const ms = Date.parse(addedAt);
+function parseTimestampMs(raw?: string): number {
+  if (!raw) return 0;
+  const ms = Date.parse(raw);
   return Number.isFinite(ms) ? ms : 0;
 }
 
@@ -76,99 +78,16 @@ function normalizedPlays(track: RadioTrack): number {
   return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
 }
 
-/**
- * Forms the active daily repertoire for a single radio wave:
- * - Up to 10 tracks with likes > 0 and highest likes count (top-liked)
- * - Remaining rotation slots (at least 10, up to 20 total) filled with the least-played tracks
- *   (lowest playsCount first, daily seeded tie-breaker for equal play counts)
- * - When called on a non-admin client where playsCount is stripped for privacy and server
- *   already supplied repertoire annotations, preserves the server's repertoire picks
- * - Active ether order shuffled daily
- */
-export function selectRadioStationRepertoire(
-  allTracks: readonly RadioTrack[],
-  station: RadioStationId,
-  dateKey: string = getRadioDailyDateKey()
-): RadioStationRepertoireResult {
-  const stationTracks = allTracks.filter(
-    (track) => (track.station === 'electronic' ? 'electronic' : 'indie') === station
-  );
-
-  const hasAnyPlaysCount = stationTracks.some((t) => typeof t.playsCount === 'number');
-  const hasServerAssignedRepertoire =
-    !hasAnyPlaysCount &&
-    stationTracks.some((t) => typeof t.inRepertoire === 'boolean');
-
-  if (hasServerAssignedRepertoire) {
-    const topLikedIds = new Set<string>();
-    const leastPlayedIds = new Set<string>();
-    const bucketById = new Map<string, RadioRepertoireBucket>();
-    const taggedTracks: RadioTrack[] = [];
-    const topLikedScores: number[] = [];
-
-    for (const track of stationTracks) {
-      if (track.inRepertoire === true) {
-        const bucket: RadioRepertoireBucket =
-          track.repertoireBucket === 'top_liked'
-            ? 'top_liked'
-            : track.repertoireBucket === 'random' || track.repertoireBucket === 'newest'
-              ? track.repertoireBucket
-              : 'least_played';
-        bucketById.set(track.id, bucket);
-        if (bucket === 'top_liked') {
-          topLikedIds.add(track.id);
-          topLikedScores.push(normalizedLikes(track));
-        } else {
-          leastPlayedIds.add(track.id);
-        }
-        taggedTracks.push({
-          ...track,
-          inRepertoire: true,
-          repertoireBucket: bucket,
-        });
-      }
-    }
-
-    // If a brand-new track arrived from Firestore before catalog polling caught up, allow it in
-    if (taggedTracks.length < RADIO_REPERTOIRE_TARGET) {
-      for (const track of stationTracks) {
-        if (taggedTracks.length >= RADIO_REPERTOIRE_TARGET) break;
-        if (track.inRepertoire === undefined && !bucketById.has(track.id)) {
-          bucketById.set(track.id, 'least_played');
-          leastPlayedIds.add(track.id);
-          taggedTracks.push({
-            ...track,
-            inRepertoire: true,
-            repertoireBucket: 'least_played',
-          });
-        }
-      }
-    }
-
-    topLikedScores.sort((a, b) => b - a);
-    const tenthTopLikesThreshold =
-      topLikedScores.length >= RADIO_TOP_LIKED_LIMIT
-        ? topLikedScores[RADIO_TOP_LIKED_LIMIT - 1]
-        : 0;
-
-    const repertoireTracks = shuffleTracksWithSeed(taggedTracks, `${dateKey}:${station}:ether`);
-    return {
-      repertoireTracks,
-      topLikedIds,
-      leastPlayedIds,
-      randomIds: leastPlayedIds,
-      newestIds: leastPlayedIds,
-      bucketById,
-      tenthTopLikesThreshold,
-    };
-  }
-
+function computeTopLikedMeta(stationTracks: readonly RadioTrack[]): {
+  topLikedIds: Set<string>;
+  tenthTopLikesThreshold: number;
+} {
   const byLikes = [...stationTracks]
     .filter((track) => normalizedLikes(track) > 0)
     .sort((a, b) => {
       const likesDiff = normalizedLikes(b) - normalizedLikes(a);
       if (likesDiff !== 0) return likesDiff;
-      const addedDiff = parseAddedAtMs(b.addedAt) - parseAddedAtMs(a.addedAt);
+      const addedDiff = parseTimestampMs(b.addedAt) - parseTimestampMs(a.addedAt);
       if (addedDiff !== 0) return addedDiff;
       const orderDiff = (a.order ?? 0) - (b.order ?? 0);
       if (orderDiff !== 0) return orderDiff;
@@ -182,67 +101,288 @@ export function selectRadioStationRepertoire(
       ? normalizedLikes(topLikedSlice[RADIO_TOP_LIKED_LIMIT - 1])
       : 0;
 
-  const remainingTracks = stationTracks.filter((t) => !topLikedIds.has(t.id));
-  const tieOrderById = new Map<string, number>();
-  for (const track of remainingTracks) {
-    tieOrderById.set(track.id, fnv1a32(`${dateKey}:${station}:least:${track.id}`));
+  return { topLikedIds, tenthTopLikesThreshold };
+}
+
+function resolveReferenceNowMs(dateKey: string, nowMs?: number): number {
+  if (typeof nowMs === 'number' && Number.isFinite(nowMs)) {
+    return nowMs;
+  }
+  if (dateKey === getRadioDailyDateKey()) {
+    return Date.now();
+  }
+  const parsed = Date.parse(`${dateKey}T12:00:00.000Z`);
+  return Number.isFinite(parsed) ? parsed : Date.now();
+}
+
+function computeTrackDaysSinceLastPlay(track: RadioTrack, refNowMs: number): number {
+  const lastPlayedMs = parseTimestampMs(track.lastPlayedAt);
+  if (lastPlayedMs > 0) {
+    return Math.min(
+      RADIO_STALENESS_CAP_DAYS,
+      Math.max(0, (refNowMs - lastPlayedMs) / 86_400_000)
+    );
+  }
+  const plays = normalizedPlays(track);
+  if (plays === 0) {
+    return RADIO_STALENESS_CAP_DAYS;
+  }
+  const addedMs = parseTimestampMs(track.addedAt);
+  if (addedMs > 0) {
+    return Math.min(
+      RADIO_STALENESS_CAP_DAYS,
+      Math.max(0, (refNowMs - addedMs) / 86_400_000)
+    );
+  }
+  return RADIO_STALENESS_CAP_DAYS / 2;
+}
+
+export function computeWeightedDailyRepertoire(
+  allTracks: readonly RadioTrack[],
+  station: RadioStationId,
+  dateKey: string = getRadioDailyDateKey(),
+  nowMs?: number
+): RadioStationRepertoireResult {
+  const stationTracks = allTracks.filter(
+    (track) => (track.station === 'electronic' ? 'electronic' : 'indie') === station
+  );
+  const { topLikedIds, tenthTopLikesThreshold } = computeTopLikedMeta(stationTracks);
+
+  if (stationTracks.length === 0) {
+    return {
+      repertoireTracks: [],
+      topLikedIds,
+      leastPlayedIds: new Set(),
+      randomIds: new Set(),
+      newestIds: new Set(),
+      bucketById: new Map(),
+      tenthTopLikesThreshold,
+    };
   }
 
-  const sortedByLeastPlayed = [...remainingTracks].sort((a, b) => {
-    const playsDiff = normalizedPlays(a) - normalizedPlays(b);
-    if (playsDiff !== 0) return playsDiff;
-    const tieDiff = (tieOrderById.get(a.id) ?? 0) - (tieOrderById.get(b.id) ?? 0);
-    if (tieDiff !== 0) return tieDiff;
-    return a.id.localeCompare(b.id);
+  const refNowMs = resolveReferenceNowMs(dateKey, nowMs);
+  const canonical = [...stationTracks].sort((a, b) => a.id.localeCompare(b.id));
+
+  let maxLikes = 0;
+  let maxDays = 1;
+  const daysById = new Map<string, number>();
+
+  for (const track of canonical) {
+    const likes = normalizedLikes(track);
+    if (likes > maxLikes) maxLikes = likes;
+    const days = computeTrackDaysSinceLastPlay(track, refNowMs);
+    daysById.set(track.id, days);
+    if (days > maxDays) maxDays = days;
+  }
+
+  const pool = canonical.map((track) => {
+    const likesNorm = maxLikes > 0 ? normalizedLikes(track) / maxLikes : 0;
+    const playsInv = 1 / (1 + normalizedPlays(track));
+    const daysNorm = (daysById.get(track.id) ?? 0) / maxDays;
+    const score =
+      RADIO_SCORE_WEIGHT_LIKES * likesNorm +
+      RADIO_SCORE_WEIGHT_PLAYS * playsInv +
+      RADIO_SCORE_WEIGHT_STALENESS * daysNorm +
+      RADIO_SCORE_FLOOR;
+    return {
+      track,
+      weight: Number.isFinite(score) && score > 0 ? score : RADIO_SCORE_FLOOR,
+    };
   });
 
-  const leastPlayedLimit = Math.max(
-    RADIO_LEAST_PLAYED_LIMIT,
-    RADIO_REPERTOIRE_TARGET - topLikedSlice.length
-  );
-  const leastPlayedSlice = sortedByLeastPlayed.slice(0, leastPlayedLimit);
-  const leastPlayedIds = new Set(leastPlayedSlice.map((t) => t.id));
+  const targetCount = Math.min(RADIO_REPERTOIRE_TARGET, pool.length);
+  const rng = mulberry32(fnv1a32(`${dateKey}:${station}:daily-playlist`));
+  const selectedRaw: RadioTrack[] = [];
+
+  while (selectedRaw.length < targetCount && pool.length > 0) {
+    let totalWeight = 0;
+    for (const item of pool) {
+      totalWeight += item.weight;
+    }
+    if (totalWeight <= 0) {
+      const idx = Math.floor(rng() * pool.length);
+      selectedRaw.push(pool.splice(idx, 1)[0].track);
+      continue;
+    }
+    let threshold = rng() * totalWeight;
+    let chosenIdx = pool.length - 1;
+    for (let i = 0; i < pool.length; i += 1) {
+      threshold -= pool[i].weight;
+      if (threshold <= 0) {
+        chosenIdx = i;
+        break;
+      }
+    }
+    selectedRaw.push(pool.splice(chosenIdx, 1)[0].track);
+  }
 
   const bucketById = new Map<string, RadioRepertoireBucket>();
-  const taggedTracks: RadioTrack[] = [];
+  const selectedTopLikedIds = new Set<string>();
+  const rotationOtherIds = new Set<string>();
 
-  for (const track of leastPlayedSlice) {
-    bucketById.set(track.id, 'least_played');
-    taggedTracks.push({
+  const repertoireTracks: RadioTrack[] = selectedRaw.map((track) => {
+    const bucket: RadioRepertoireBucket = topLikedIds.has(track.id) ? 'top_liked' : 'random';
+    bucketById.set(track.id, bucket);
+    if (bucket === 'top_liked') {
+      selectedTopLikedIds.add(track.id);
+    } else {
+      rotationOtherIds.add(track.id);
+    }
+    return {
       ...track,
       inRepertoire: true,
-      repertoireBucket: 'least_played',
-    });
-  }
-
-  for (const track of topLikedSlice) {
-    bucketById.set(track.id, 'top_liked');
-    taggedTracks.push({
-      ...track,
-      inRepertoire: true,
-      repertoireBucket: 'top_liked',
-    });
-  }
-
-  const repertoireTracks = shuffleTracksWithSeed(taggedTracks, `${dateKey}:${station}:ether`);
+      repertoireBucket: bucket,
+    };
+  });
 
   return {
     repertoireTracks,
-    topLikedIds,
-    leastPlayedIds,
-    randomIds: leastPlayedIds,
-    newestIds: leastPlayedIds,
+    topLikedIds: selectedTopLikedIds,
+    leastPlayedIds: rotationOtherIds,
+    randomIds: rotationOtherIds,
+    newestIds: rotationOtherIds,
     bucketById,
     tenthTopLikesThreshold,
   };
 }
 
+/**
+ * Resolves the daily playlist for a station:
+ * 1. If the server-persisted daily playlist ({ dateKey, station, trackIds[] }) matches today's dateKey,
+ *    uses it directly (in exact trackIds order) for EVERY client, including admin.
+ * 2. Else if tracks carry server-assigned inRepertoire annotations, preserves the server selection
+ *    without recomputing client-side (even for admin when playsCount is present).
+ * 3. Only when no server daily playlist / annotations exist (offline/fallback), computes locally
+ *    using the weighted score + seeded weighted random selection.
+ */
+export function selectRadioStationRepertoire(
+  allTracks: readonly RadioTrack[],
+  station: RadioStationId,
+  dateKey: string = getRadioDailyDateKey(),
+  serverDailyPlaylist?: RadioDailyPlaylist | null,
+  nowMs?: number
+): RadioStationRepertoireResult {
+  const stationTracks = allTracks.filter(
+    (track) => (track.station === 'electronic' ? 'electronic' : 'indie') === station
+  );
+
+  // 1. Server-persisted daily playlist snapshot ({ dateKey, station, trackIds[] })
+  if (
+    serverDailyPlaylist &&
+    serverDailyPlaylist.station === station &&
+    serverDailyPlaylist.dateKey === dateKey &&
+    Array.isArray(serverDailyPlaylist.trackIds)
+  ) {
+    const { topLikedIds: stationTopLikedIds, tenthTopLikesThreshold } =
+      computeTopLikedMeta(stationTracks);
+    const trackById = new Map(stationTracks.map((t) => [t.id, t]));
+    const bucketById = new Map<string, RadioRepertoireBucket>();
+    const topLikedIds = new Set<string>();
+    const rotationOtherIds = new Set<string>();
+    const repertoireTracks: RadioTrack[] = [];
+    const seen = new Set<string>();
+
+    for (const trackId of serverDailyPlaylist.trackIds) {
+      if (seen.has(trackId)) continue;
+      const track = trackById.get(trackId);
+      if (!track) continue;
+      seen.add(trackId);
+      const bucket: RadioRepertoireBucket =
+        track.repertoireBucket === 'top_liked' || stationTopLikedIds.has(track.id)
+          ? 'top_liked'
+          : track.repertoireBucket === 'least_played' || track.repertoireBucket === 'newest'
+            ? track.repertoireBucket
+            : 'random';
+      bucketById.set(track.id, bucket);
+      if (bucket === 'top_liked') {
+        topLikedIds.add(track.id);
+      } else {
+        rotationOtherIds.add(track.id);
+      }
+      repertoireTracks.push({
+        ...track,
+        inRepertoire: true,
+        repertoireBucket: bucket,
+      });
+    }
+
+    return {
+      repertoireTracks,
+      topLikedIds,
+      leastPlayedIds: rotationOtherIds,
+      randomIds: rotationOtherIds,
+      newestIds: rotationOtherIds,
+      bucketById,
+      tenthTopLikesThreshold,
+    };
+  }
+
+  // 2. Server-annotated repertoire flags (for both regular users and admins)
+  const hasServerAssignedRepertoire = stationTracks.some(
+    (t) => typeof t.inRepertoire === 'boolean'
+  );
+
+  if (hasServerAssignedRepertoire) {
+    const { tenthTopLikesThreshold } = computeTopLikedMeta(stationTracks);
+    const topLikedIds = new Set<string>();
+    const rotationOtherIds = new Set<string>();
+    const bucketById = new Map<string, RadioRepertoireBucket>();
+    const repertoireTracks: RadioTrack[] = [];
+
+    for (const track of stationTracks) {
+      if (track.inRepertoire === true) {
+        const bucket: RadioRepertoireBucket =
+          track.repertoireBucket === 'top_liked'
+            ? 'top_liked'
+            : track.repertoireBucket === 'least_played' || track.repertoireBucket === 'newest'
+              ? track.repertoireBucket
+              : 'random';
+        bucketById.set(track.id, bucket);
+        if (bucket === 'top_liked') {
+          topLikedIds.add(track.id);
+        } else {
+          rotationOtherIds.add(track.id);
+        }
+        repertoireTracks.push({
+          ...track,
+          inRepertoire: true,
+          repertoireBucket: bucket,
+        });
+      }
+    }
+
+    return {
+      repertoireTracks,
+      topLikedIds,
+      leastPlayedIds: rotationOtherIds,
+      randomIds: rotationOtherIds,
+      newestIds: rotationOtherIds,
+      bucketById,
+      tenthTopLikesThreshold,
+    };
+  }
+
+  // 3. Fallback-only client calculation when server playlist is unavailable
+  return computeWeightedDailyRepertoire(stationTracks, station, dateKey, nowMs);
+}
+
 export function annotateAllRadioTracksWithRepertoire(
   allTracks: readonly RadioTrack[],
-  dateKey: string = getRadioDailyDateKey()
+  dateKey: string = getRadioDailyDateKey(),
+  serverDailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>
 ): RadioTrack[] {
-  const indieRep = selectRadioStationRepertoire(allTracks, 'indie', dateKey);
-  const electronicRep = selectRadioStationRepertoire(allTracks, 'electronic', dateKey);
+  const indieRep = selectRadioStationRepertoire(
+    allTracks,
+    'indie',
+    dateKey,
+    serverDailyPlaylists?.indie
+  );
+  const electronicRep = selectRadioStationRepertoire(
+    allTracks,
+    'electronic',
+    dateKey,
+    serverDailyPlaylists?.electronic
+  );
 
   return allTracks.map((track) => {
     const rep =
@@ -444,16 +584,22 @@ export function getSavedRadioTracks(
       ? orderByResolvedId.get(b.id)!
       : Number.MAX_SAFE_INTEGER;
     if (idxA !== idxB) return idxA - idxB;
-    return parseAddedAtMs(b.addedAt) - parseAddedAtMs(a.addedAt);
+    return parseTimestampMs(b.addedAt) - parseTimestampMs(a.addedAt);
   });
 }
 
 export function getAllStationTracksOrdered(
   allTracks: readonly RadioTrack[],
   station: RadioStationId,
-  dateKey: string = getRadioDailyDateKey()
+  dateKey: string = getRadioDailyDateKey(),
+  serverDailyPlaylist?: RadioDailyPlaylist | null
 ): RadioTrack[] {
-  const rep = selectRadioStationRepertoire(allTracks, station, dateKey);
+  const rep = selectRadioStationRepertoire(
+    allTracks,
+    station,
+    dateKey,
+    serverDailyPlaylist
+  );
   const stationTracks = allTracks.filter(
     (track) => (track.station === 'electronic' ? 'electronic' : 'indie') === station
   );
@@ -462,7 +608,7 @@ export function getAllStationTracksOrdered(
     .sort((a, b) => {
       const likesDiff = normalizedLikes(b) - normalizedLikes(a);
       if (likesDiff !== 0) return likesDiff;
-      const addedDiff = parseAddedAtMs(b.addedAt) - parseAddedAtMs(a.addedAt);
+      const addedDiff = parseTimestampMs(b.addedAt) - parseTimestampMs(a.addedAt);
       if (addedDiff !== 0) return addedDiff;
       const orderDiff = (a.order ?? 0) - (b.order ?? 0);
       if (orderDiff !== 0) return orderDiff;

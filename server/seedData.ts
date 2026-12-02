@@ -15,6 +15,7 @@ import {
   type ProseStatus,
   type ProseSubmissionStatus,
   type ProseTag,
+  type RadioDailyPlaylist,
   type RadioTrack,
   type ReviewItem,
   type SiteAnalyticsData,
@@ -345,6 +346,8 @@ export interface SiteDatabase {
   chatReports?: ChatReportRecord[];
   radioTracks: RadioTrack[];
   radioPlayCounts?: Record<string, number>;
+  radioLastPlayedAt?: Record<string, string>;
+  radioDailyPlaylists?: Record<string, RadioDailyPlaylist>;
   weeklyMusicSelections: WeeklyMusicSelection[];
   weeklyMusicViews?: Record<string, number>;
   weeklyMusicViewerIds?: Record<string, string[]>;
@@ -455,6 +458,8 @@ export const INITIAL_DATABASE: SiteDatabase = {
   chatReports: [],
   radioTracks: [],
   radioPlayCounts: {},
+  radioLastPlayedAt: {},
+  radioDailyPlaylists: {},
   weeklyMusicSelections: [],
   weeklyMusicViews: {},
   weeklyMusicViewerIds: {},

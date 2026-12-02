@@ -12,7 +12,7 @@ import {
 } from '../store/useRadioStore.ts';
 import { useUiStore } from '../store/useUiStore.ts';
 import { useWeeklyMusicStore } from '../store/useWeeklyMusicStore.ts';
-import type { RadioStationId, RadioTrack } from '../types.ts';
+import type { RadioDailyPlaylist, RadioStationId, RadioTrack } from '../types.ts';
 import {
   hasRadioTelemetryWaveform,
   setRadioTelemetryWaveform,
@@ -25,6 +25,7 @@ import {
 import {
   annotateAllRadioTracksWithRepertoire,
   getAllStationTracksOrdered,
+  getRadioDailyDateKey,
   selectRadioStationRepertoire,
 } from '../utils/radioRepertoire.ts';
 import { useRadioDerivedState } from '../utils/radioSelectors.ts';
@@ -230,11 +231,18 @@ export const RadioEngine = memo(function RadioEngine({
           headers: { Authorization: `Bearer ${token}` },
         });
       })
-      .then((res) => (res && res.ok ? (res.json() as Promise<{ tracks?: RadioTrack[] }>) : null))
+      .then((res) =>
+        res && res.ok
+          ? (res.json() as Promise<{
+              tracks?: RadioTrack[];
+              dailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>;
+            }>)
+          : null
+      )
       .then((data) => {
         if (!active || !data || !Array.isArray(data.tracks)) return;
         adminPlaysHydratedRef.current = true;
-        setRadioTracksInCatalog(data.tracks);
+        setRadioTracksInCatalog(data.tracks, data.dailyPlaylists);
       })
       .catch(() => {});
     return () => {
@@ -902,10 +910,23 @@ export const RadioEngine = memo(function RadioEngine({
         return false;
       }
 
+      const dailyPlaylists = useCatalogStore.getState().catalog?.radioDailyPlaylists;
+      const dateKey = getRadioDailyDateKey();
+      const stationPlaylist = dailyPlaylists?.[nextStation];
       const nextList =
         nextScope === 'wave'
-          ? getAllStationTracksOrdered(allRadioTracksRef.current, nextStation)
-          : selectRadioStationRepertoire(allRadioTracksRef.current, nextStation).repertoireTracks;
+          ? getAllStationTracksOrdered(
+              allRadioTracksRef.current,
+              nextStation,
+              dateKey,
+              stationPlaylist
+            )
+          : selectRadioStationRepertoire(
+              allRadioTracksRef.current,
+              nextStation,
+              dateKey,
+              stationPlaylist
+            ).repertoireTracks;
 
       if (nextList.length === 0) {
         if (radioWidgetRef.current && radioWidgetReadyRef.current) {
@@ -1027,7 +1048,13 @@ export const RadioEngine = memo(function RadioEngine({
         activeRadioStationRef.current = targetStation;
         setActiveRadioStation(targetStation);
       }
-      const annotated = annotateAllRadioTracksWithRepertoire(nextAllTracks);
+      const dailyPlaylists = useCatalogStore.getState().catalog?.radioDailyPlaylists;
+      const dateKey = getRadioDailyDateKey();
+      const annotated = annotateAllRadioTracksWithRepertoire(
+        nextAllTracks,
+        dateKey,
+        dailyPlaylists
+      );
       legacyRadioSeededRef.current = true;
       hadFirestoreRadioTracksRef.current = true;
       setHasHydratedFirestoreRadio(true);
@@ -1036,14 +1063,22 @@ export const RadioEngine = memo(function RadioEngine({
         .map((t) => `${t.id}:${t.station || 'indie'}:${t.order ?? 0}`)
         .join('|');
       setFirestoreRadioTracks((prev) => (prev !== null ? annotated : prev));
-      setRadioTracksInCatalog(annotated);
+      setRadioTracksInCatalog(annotated, dailyPlaylists);
       allRadioTracksRef.current = annotated;
       const effectiveStation = targetStation ?? activeRadioStationRef.current;
+      const stationPlaylist = dailyPlaylists?.[effectiveStation];
       radioTracksRef.current = selectRadioStationRepertoire(
         annotated,
-        effectiveStation
+        effectiveStation,
+        dateKey,
+        stationPlaylist
       ).repertoireTracks;
-      stationAllTracksRef.current = getAllStationTracksOrdered(annotated, effectiveStation);
+      stationAllTracksRef.current = getAllStationTracksOrdered(
+        annotated,
+        effectiveStation,
+        dateKey,
+        stationPlaylist
+      );
       if (activateTrackId && isGuestAuthenticated) {
         const target = annotated.find((t) => t.id === activateTrackId);
         if (target) {
@@ -1308,10 +1343,31 @@ export const RadioEngine = memo(function RadioEngine({
             Authorization: `Bearer ${token}`,
           },
           body: JSON.stringify({ tracks: firestoreRadioTracks }),
-        }).catch(() => {});
+        })
+          .then((res) =>
+            res.ok
+              ? (res.json() as Promise<{
+                  radioTracks?: RadioTrack[];
+                  radioDailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>;
+                }>)
+              : null
+          )
+          .then((data) => {
+            if (data?.radioTracks && data.radioDailyPlaylists) {
+              setRadioTracksInCatalog(data.radioTracks, data.radioDailyPlaylists);
+            }
+          })
+          .catch(() => {});
       });
     }
-  }, [isAdmin, firestoreRadioTracks, serverRadioTracks, getAdminToken, setHasHydratedFirestoreRadio]);
+  }, [
+    isAdmin,
+    firestoreRadioTracks,
+    serverRadioTracks,
+    getAdminToken,
+    setHasHydratedFirestoreRadio,
+    setRadioTracksInCatalog,
+  ]);
 
   useEffect(() => {
     if (!isGuestAuthenticated) {

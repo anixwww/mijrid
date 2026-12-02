@@ -2,7 +2,12 @@ import { useEffect, useMemo, useState } from 'react';
 import { useAuthStore } from '../store/useAuthStore.ts';
 import { useCatalogStore } from '../store/useCatalogStore.ts';
 import { useRadioStore } from '../store/useRadioStore.ts';
-import type { GuestUser, RadioStationId, RadioTrack } from '../types.ts';
+import type {
+  GuestUser,
+  RadioDailyPlaylist,
+  RadioStationId,
+  RadioTrack,
+} from '../types.ts';
 import {
   annotateAllRadioTracksWithRepertoire,
   getAllStationTracksOrdered,
@@ -42,7 +47,8 @@ export function buildAllRadioTracks(
   hasHydratedFirestoreRadio: boolean,
   serverTracks: RadioTrack[],
   guestUser: GuestUser | null,
-  dateKey: string = getRadioDailyDateKey()
+  dateKey: string = getRadioDailyDateKey(),
+  serverDailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>
 ): RadioTrack[] {
   const serverById = new Map(serverTracks.map((t) => [t.id, t]));
   const likedSet = new Set(guestUser?.likedRadioTrackIds ?? []);
@@ -64,20 +70,20 @@ export function buildAllRadioTracks(
         : typeof track.playsCount === 'number'
           ? track.playsCount
           : undefined;
+    const lastPlayedAt = serverTrack?.lastPlayedAt ?? track.lastPlayedAt;
     const isLiked = guestUser
       ? guestUser.likedRadioTrackIds !== undefined
         ? likedSet.has(track.id)
         : Boolean(track.isLiked ?? serverTrack?.isLiked)
       : false;
     const hasServerRepertoire =
-      playsCount === undefined &&
-      serverTrack !== undefined &&
-      typeof serverTrack.inRepertoire === 'boolean';
+      serverTrack !== undefined && typeof serverTrack.inRepertoire === 'boolean';
     return {
       ...track,
       likesCount,
       isLiked,
       ...(playsCount !== undefined ? { playsCount } : {}),
+      ...(lastPlayedAt ? { lastPlayedAt } : {}),
       ...(hasServerRepertoire
         ? {
             inRepertoire: serverTrack.inRepertoire,
@@ -87,7 +93,11 @@ export function buildAllRadioTracks(
     };
   });
 
-  return annotateAllRadioTracksWithRepertoire(annotatedInput, dateKey);
+  return annotateAllRadioTracksWithRepertoire(
+    annotatedInput,
+    dateKey,
+    serverDailyPlaylists
+  );
 }
 
 export function resolveActiveRadioTrack(
@@ -125,6 +135,7 @@ export function useAllRadioTracks(dateKeyOverride?: string): RadioTrack[] {
   const firestoreRadioTracks = useRadioStore((s) => s.firestoreRadioTracks);
   const hasHydratedFirestoreRadio = useRadioStore((s) => s.hasHydratedFirestoreRadio);
   const serverTracks = useCatalogStore((s) => s.catalog?.radioTracks);
+  const serverDailyPlaylists = useCatalogStore((s) => s.catalog?.radioDailyPlaylists);
   const guestUser = useAuthStore((s) => s.guestUser);
   const liveDateKey = useRadioDailyDateKey();
   const dateKey = dateKeyOverride ?? liveDateKey;
@@ -136,9 +147,17 @@ export function useAllRadioTracks(dateKeyOverride?: string): RadioTrack[] {
         hasHydratedFirestoreRadio,
         serverTracks ?? [],
         guestUser,
-        dateKey
+        dateKey,
+        serverDailyPlaylists
       ),
-    [firestoreRadioTracks, hasHydratedFirestoreRadio, serverTracks, guestUser, dateKey]
+    [
+      firestoreRadioTracks,
+      hasHydratedFirestoreRadio,
+      serverTracks,
+      guestUser,
+      dateKey,
+      serverDailyPlaylists,
+    ]
   );
 }
 
@@ -151,6 +170,7 @@ export function useRadioDerivedState() {
   const radioCurrentTrackId = useRadioStore((s) => s.radioCurrentTrackId);
   const firestoreWeeklyMusic = useRadioStore((s) => s.firestoreWeeklyMusic);
   const serverWeeklyMusic = useCatalogStore((s) => s.catalog?.weeklyMusicSelections);
+  const serverDailyPlaylists = useCatalogStore((s) => s.catalog?.radioDailyPlaylists);
   const catalogPoems = useCatalogStore((s) => s.catalog?.poems);
 
   const effectiveWeeklySelections = useMemo(() => {
@@ -161,16 +181,28 @@ export function useRadioDerivedState() {
     return firestoreWeeklyMusic;
   }, [firestoreWeeklyMusic, serverWeeklyMusic]);
 
+  const activeServerDailyPlaylist = serverDailyPlaylists?.[activeRadioStation];
+
   const radioTracks = useMemo(
     () =>
-      selectRadioStationRepertoire(allRadioTracks, activeRadioStation, dailyDateKey)
-        .repertoireTracks,
-    [allRadioTracks, activeRadioStation, dailyDateKey]
+      selectRadioStationRepertoire(
+        allRadioTracks,
+        activeRadioStation,
+        dailyDateKey,
+        activeServerDailyPlaylist
+      ).repertoireTracks,
+    [allRadioTracks, activeRadioStation, dailyDateKey, activeServerDailyPlaylist]
   );
 
   const stationAllTracks = useMemo(
-    () => getAllStationTracksOrdered(allRadioTracks, activeRadioStation, dailyDateKey),
-    [allRadioTracks, activeRadioStation, dailyDateKey]
+    () =>
+      getAllStationTracksOrdered(
+        allRadioTracks,
+        activeRadioStation,
+        dailyDateKey,
+        activeServerDailyPlaylist
+      ),
+    [allRadioTracks, activeRadioStation, dailyDateKey, activeServerDailyPlaylist]
   );
 
   const savedRadioTracks = useMemo(

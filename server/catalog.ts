@@ -36,6 +36,7 @@ import {
   type PoemSoundCloudTrack,
   type ProseStatus,
   type ProseWork,
+  type RadioDailyPlaylist,
   type RadioStationId,
   type RadioTrack,
   type ReviewItem,
@@ -65,6 +66,7 @@ import {
   removeWeeklyVoteLog,
 } from './weeklyHighlights.ts';
 import {
+  computeWeightedDailyRepertoire,
   getRadioDailyDateKey,
   selectRadioStationRepertoire,
   type RadioRepertoireBucket,
@@ -1992,6 +1994,7 @@ export function enrichRadioTrackForPublic(
     track.station === 'electronic' ? 'electronic' : 'indie';
   const likesCount = db ? computeRadioTrackLikesCount(track.id, db) : (track.likesCount ?? 0);
   const playsCount = db ? getRadioTrackPlaysCount(track.id, db) : (track.playsCount ?? 0);
+  const lastPlayedAt = db ? db.radioLastPlayedAt?.[track.id] : track.lastPlayedAt;
   const isLiked = Boolean(
     isAuthorized &&
       guestAccount &&
@@ -2004,14 +2007,19 @@ export function enrichRadioTrackForPublic(
       ? repertoireBucket !== null
       : track.inRepertoire ?? true;
 
-  const { playsCount: _omitPlays, embedTargetUrl: _omitEmbed, ...cleanTrack } = track;
+  const {
+    playsCount: _omitPlays,
+    lastPlayedAt: _omitLastPlayed,
+    embedTargetUrl: _omitEmbed,
+    ...cleanTrack
+  } = track;
   if (isAuthorized) {
     return {
       ...cleanTrack,
       embedTargetUrl: track.embedTargetUrl || track.soundcloudUrl,
       station: normalizedStation,
       likesCount,
-      ...(includeAdminStats ? { playsCount } : {}),
+      ...(includeAdminStats ? { playsCount, ...(lastPlayedAt ? { lastPlayedAt } : {}) } : {}),
       isLiked,
       inRepertoire: resolvedInRepertoire,
       repertoireBucket: resolvedBucket,
@@ -2021,10 +2029,117 @@ export function enrichRadioTrackForPublic(
     ...cleanTrack,
     station: normalizedStation,
     likesCount,
-    ...(includeAdminStats ? { playsCount } : {}),
+    ...(includeAdminStats ? { playsCount, ...(lastPlayedAt ? { lastPlayedAt } : {}) } : {}),
     isLiked: false,
     inRepertoire: resolvedInRepertoire,
     repertoireBucket: resolvedBucket,
+  };
+}
+
+export function getRadioDailyPlaylistKey(dateKey: string, station: RadioStationId): string {
+  return `${dateKey}:${station}`;
+}
+
+function pruneOldDailyPlaylists(playlists: Record<string, RadioDailyPlaylist>): void {
+  const uniqueDates = Array.from(
+    new Set(
+      Object.values(playlists)
+        .map((entry) => entry?.dateKey)
+        .filter((d): d is string => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d))
+    )
+  ).sort((a, b) => b.localeCompare(a));
+  if (uniqueDates.length <= 14) return;
+  const keepDates = new Set(uniqueDates.slice(0, 14));
+  for (const [key, entry] of Object.entries(playlists)) {
+    if (!entry || !keepDates.has(entry.dateKey)) {
+      delete playlists[key];
+    }
+  }
+}
+
+export function ensureDailyRadioPlaylist(
+  db: SiteDatabase,
+  station: RadioStationId,
+  dateKey: string = getRadioDailyDateKey(),
+  options?: { persist?: boolean; nowMs?: number }
+): RadioDailyPlaylist {
+  if (!db.radioDailyPlaylists || typeof db.radioDailyPlaylists !== 'object') {
+    db.radioDailyPlaylists = {};
+  }
+  const stationTracks = db.radioTracks.filter(
+    (track) => (track.station === 'electronic' ? 'electronic' : 'indie') === station
+  );
+  const stationTrackIdSet = new Set(stationTracks.map((t) => t.id));
+  const key = getRadioDailyPlaylistKey(dateKey, station);
+  const existing = db.radioDailyPlaylists[key];
+
+  if (
+    existing &&
+    existing.dateKey === dateKey &&
+    existing.station === station &&
+    Array.isArray(existing.trackIds) &&
+    (existing.trackIds.length > 0 || stationTracks.length === 0)
+  ) {
+    const validIds = existing.trackIds.filter((id) => stationTrackIdSet.has(id));
+    if (validIds.length > 0 || stationTracks.length === 0) {
+      return {
+        dateKey,
+        station,
+        trackIds: validIds,
+      };
+    }
+  }
+
+  if (stationTracks.length === 0) {
+    return {
+      dateKey,
+      station,
+      trackIds: [],
+    };
+  }
+
+  const scoringInputs: RadioTrack[] = stationTracks.map((track) => ({
+    ...track,
+    likesCount: computeRadioTrackLikesCount(track.id, db),
+    playsCount: getRadioTrackPlaysCount(track.id, db),
+    ...(db.radioLastPlayedAt?.[track.id] ? { lastPlayedAt: db.radioLastPlayedAt[track.id] } : {}),
+  }));
+
+  const generated = computeWeightedDailyRepertoire(
+    scoringInputs,
+    station,
+    dateKey,
+    options?.nowMs
+  );
+
+  const created: RadioDailyPlaylist = {
+    dateKey,
+    station,
+    trackIds: generated.repertoireTracks.map((t) => t.id),
+  };
+
+  db.radioDailyPlaylists[key] = created;
+  pruneOldDailyPlaylists(db.radioDailyPlaylists);
+
+  if (options?.persist !== false) {
+    saveDatabase(db, {
+      bumpCatalogRevision: false,
+      flushDelayMs: process.env.NODE_TEST_CONTEXT ? 0 : 250,
+      slices: ['radio'],
+    });
+  }
+
+  return created;
+}
+
+export function buildRadioDailyPlaylistsMap(
+  db: SiteDatabase,
+  dateKey: string = getRadioDailyDateKey(),
+  options?: { persist?: boolean; nowMs?: number }
+): Record<RadioStationId, RadioDailyPlaylist> {
+  return {
+    indie: ensureDailyRadioPlaylist(db, 'indie', dateKey, options),
+    electronic: ensureDailyRadioPlaylist(db, 'electronic', dateKey, options),
   };
 }
 
@@ -2032,14 +2147,27 @@ export function buildRadioTracksWithRepertoire(
   db: SiteDatabase,
   isAuthorized: boolean,
   guestAccount?: GuestAccountRecord | null,
-  includeAdminStats = false
+  includeAdminStats = false,
+  dateKey: string = getRadioDailyDateKey(),
+  options?: { persist?: boolean; nowMs?: number }
 ): RadioTrack[] {
+  const dailyPlaylists = buildRadioDailyPlaylistsMap(db, dateKey, options);
   const withPlayCounts = db.radioTracks.map((track) => ({
     ...enrichRadioTrackForPublic(track, isAuthorized, db, guestAccount, undefined, true),
     playsCount: getRadioTrackPlaysCount(track.id, db),
   }));
-  const indieRep = selectRadioStationRepertoire(withPlayCounts, 'indie');
-  const electronicRep = selectRadioStationRepertoire(withPlayCounts, 'electronic');
+  const indieRep = selectRadioStationRepertoire(
+    withPlayCounts,
+    'indie',
+    dateKey,
+    dailyPlaylists.indie
+  );
+  const electronicRep = selectRadioStationRepertoire(
+    withPlayCounts,
+    'electronic',
+    dateKey,
+    dailyPlaylists.electronic
+  );
   return withPlayCounts.map((track) => {
     const rep = track.station === 'electronic' ? electronicRep : indieRep;
     const bucket = rep.bucketById.get(track.id) ?? null;
@@ -2050,7 +2178,11 @@ export function buildRadioTracksWithRepertoire(
         repertoireBucket: bucket,
       };
     }
-    const { playsCount: _hiddenPlays, ...publicTrack } = track;
+    const {
+      playsCount: _hiddenPlays,
+      lastPlayedAt: _hiddenLastPlayed,
+      ...publicTrack
+    } = track;
     return {
       ...publicTrack,
       inRepertoire: bucket !== null,
@@ -2171,6 +2303,7 @@ interface SerializedPublicCatalogCacheEntry {
   productsLen: number;
   radioTracksRef: RadioTrack[];
   radioTracksLen: number;
+  radioDailyPlaylistsRef: SiteDatabase['radioDailyPlaylists'];
   reviewsRef: ReviewItem[];
   reviewsLen: number;
   recentRatingsRef: ReviewItem[] | undefined;
@@ -2295,6 +2428,7 @@ function getSerializedPublicCatalogResponse(db: SiteDatabase): SerializedPublicC
     cachedPublicCatalogResponse.productsLen === db.products.length &&
     cachedPublicCatalogResponse.radioTracksRef === db.radioTracks &&
     cachedPublicCatalogResponse.radioTracksLen === db.radioTracks.length &&
+    cachedPublicCatalogResponse.radioDailyPlaylistsRef === db.radioDailyPlaylists &&
     cachedPublicCatalogResponse.reviewsRef === db.reviews &&
     cachedPublicCatalogResponse.reviewsLen === db.reviews.length &&
     cachedPublicCatalogResponse.recentRatingsRef === db.recentRatings &&
@@ -2350,7 +2484,8 @@ function getSerializedPublicCatalogResponse(db: SiteDatabase): SerializedPublicC
     products: db.products.map((product) =>
       enrichProductForPublic(product, db, '', badgeLookup, photoLookup, null)
     ),
-    radioTracks: buildRadioTracksWithRepertoire(db, false, null, false),
+    radioTracks: buildRadioTracksWithRepertoire(db, false, null, false, radioDateKey),
+    radioDailyPlaylists: buildRadioDailyPlaylistsMap(db, radioDateKey),
     monthlySelections: [...(db.monthlySelections || [])].sort((a, b) =>
       a.monthKey !== b.monthKey ? b.monthKey.localeCompare(a.monthKey) : a.order - b.order
     ),
@@ -2382,6 +2517,7 @@ function getSerializedPublicCatalogResponse(db: SiteDatabase): SerializedPublicC
     productsLen: db.products.length,
     radioTracksRef: db.radioTracks,
     radioTracksLen: db.radioTracks.length,
+    radioDailyPlaylistsRef: db.radioDailyPlaylists,
     reviewsRef: db.reviews,
     reviewsLen: db.reviews.length,
     recentRatingsRef: db.recentRatings,
@@ -2667,7 +2803,8 @@ export function registerCatalogRoutes(app: express.Express): void {
         return;
       }
       res.json({
-        tracks: buildRadioTracksWithRepertoire(db, false, null, false),
+        tracks: buildRadioTracksWithRepertoire(db, false, null, false, radioDateKey),
+        dailyPlaylists: buildRadioDailyPlaylistsMap(db, radioDateKey),
       });
       return;
     }
@@ -2682,9 +2819,17 @@ export function registerCatalogRoutes(app: express.Express): void {
       if (changed) saveDatabase(db, { slices: ['prose', 'radio'] });
     }
     const isStrictAdmin = authResult.provider === 'google' && authResult.isAdmin;
+    const radioDateKey = getRadioDailyDateKey();
     res.setHeader('Cache-Control', 'private, no-store, no-cache, must-revalidate');
     res.json({
-      tracks: buildRadioTracksWithRepertoire(db, true, authResult.account, isStrictAdmin),
+      tracks: buildRadioTracksWithRepertoire(
+        db,
+        true,
+        authResult.account,
+        isStrictAdmin,
+        radioDateKey
+      ),
+      dailyPlaylists: buildRadioDailyPlaylistsMap(db, radioDateKey),
     });
   });
 
@@ -2888,28 +3033,17 @@ export function registerCatalogRoutes(app: express.Express): void {
     if (!db.radioPlayCounts || typeof db.radioPlayCounts !== 'object') {
       db.radioPlayCounts = {};
     }
-
-    const station: RadioStationId = track.station === 'electronic' ? 'electronic' : 'indie';
-    const buildStationInputs = () =>
-      db.radioTracks
-        .filter((t) => (t.station === 'electronic' ? 'electronic' : 'indie') === station)
-        .map((t) => ({
-          ...t,
-          likesCount: computeRadioTrackLikesCount(t.id, db),
-          playsCount: getRadioTrackPlaysCount(t.id, db),
-        }));
-
-    const beforeRep = selectRadioStationRepertoire(buildStationInputs(), station);
-    const beforeKey = Array.from(beforeRep.bucketById.keys()).sort().join(',');
+    if (!db.radioLastPlayedAt || typeof db.radioLastPlayedAt !== 'object') {
+      db.radioLastPlayedAt = {};
+    }
 
     const nextCount = getRadioTrackPlaysCount(trackId, db) + 1;
     db.radioPlayCounts[trackId] = nextCount;
+    db.radioLastPlayedAt[trackId] = new Date().toISOString();
 
-    const afterRep = selectRadioStationRepertoire(buildStationInputs(), station);
-    const afterKey = Array.from(afterRep.bucketById.keys()).sort().join(',');
-
+    // Counters only affect tomorrow's generated playlist, never today's persisted playlist
     saveDatabase(db, {
-      bumpCatalogRevision: beforeKey !== afterKey,
+      bumpCatalogRevision: false,
       flushDelayMs: 3000,
       slices: ['radio'],
     });

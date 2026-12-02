@@ -126,6 +126,7 @@ import {
   verifyOrderReceipt,
 } from './payments.ts';
 import {
+  buildRadioDailyPlaylistsMap,
   buildRadioTracksWithRepertoire,
   enrichBlogPost,
   enrichProseForAuthor,
@@ -677,6 +678,7 @@ export function registerAuthorRoutes(app: express.Express): void {
       blog: db.blog,
       products: db.products,
       radioTracks: buildRadioTracksWithRepertoire(db, true, null, true),
+      radioDailyPlaylists: buildRadioDailyPlaylistsMap(db),
       weeklyMusicSelections: [...(db.weeklyMusicSelections || [])]
         .sort((a, b) =>
           b.periodStart !== a.periodStart
@@ -808,6 +810,8 @@ export function registerAuthorRoutes(app: express.Express): void {
     db.poemViews = {};
     db.blogViews = {};
     db.radioPlayCounts = {};
+    db.radioLastPlayedAt = {};
+    db.radioDailyPlaylists = {};
     db.weeklyMusicViews = {};
     db.weeklyMusicViewerIds = {};
     db.visitorIpHashes = [];
@@ -2847,6 +2851,7 @@ export function registerAuthorRoutes(app: express.Express): void {
           ?.id ||
         null,
       radioTracks: buildRadioTracksWithRepertoire(db, true, null, true),
+      radioDailyPlaylists: buildRadioDailyPlaylistsMap(db),
     });
   });
 
@@ -2894,8 +2899,19 @@ export function registerAuthorRoutes(app: express.Express): void {
       });
     }
     db.radioTracks = sanitized;
+    const syncedIdSet = new Set(sanitized.map((t) => t.id));
+    if (db.radioDailyPlaylists && typeof db.radioDailyPlaylists === 'object') {
+      for (const playlist of Object.values(db.radioDailyPlaylists)) {
+        if (playlist && Array.isArray(playlist.trackIds)) {
+          playlist.trackIds = playlist.trackIds.filter((tid) => syncedIdSet.has(tid));
+        }
+      }
+    }
     saveDatabase(db, { slices: ['radio'] });
-    res.json({ radioTracks: buildRadioTracksWithRepertoire(db, true, null, true) });
+    res.json({
+      radioTracks: buildRadioTracksWithRepertoire(db, true, null, true),
+      radioDailyPlaylists: buildRadioDailyPlaylistsMap(db),
+    });
   });
 
   // Reorder SoundCloud tracks in the radio playlist or within a specific station (Admin-only)
@@ -2956,7 +2972,10 @@ export function registerAuthorRoutes(app: express.Express): void {
     }
 
     saveDatabase(db, { slices: ['radio'] });
-    res.json({ radioTracks: buildRadioTracksWithRepertoire(db, true, null, true) });
+    res.json({
+      radioTracks: buildRadioTracksWithRepertoire(db, true, null, true),
+      radioDailyPlaylists: buildRadioDailyPlaylistsMap(db),
+    });
   });
 
   // Remove a track from the radio playlist (Admin-only)
@@ -2972,19 +2991,39 @@ export function registerAuthorRoutes(app: express.Express): void {
       if (db.radioPlayCounts && Object.prototype.hasOwnProperty.call(db.radioPlayCounts, id)) {
         delete db.radioPlayCounts[id];
       }
+      if (db.radioLastPlayedAt && Object.prototype.hasOwnProperty.call(db.radioLastPlayedAt, id)) {
+        delete db.radioLastPlayedAt[id];
+      }
+      if (db.radioDailyPlaylists && typeof db.radioDailyPlaylists === 'object') {
+        for (const playlist of Object.values(db.radioDailyPlaylists)) {
+          if (playlist && Array.isArray(playlist.trackIds)) {
+            playlist.trackIds = playlist.trackIds.filter((tid) => tid !== id);
+          }
+        }
+      }
       saveDatabase(db, { slices: ['radio'] });
     }
 
     const token = extractBearerToken(req);
     const deletedInCloud = token ? await deleteRadioTrackInFirestore(id, token) : false;
     const enrichedTracks = buildRadioTracksWithRepertoire(db, true, null, true);
+    const dailyPlaylists = buildRadioDailyPlaylistsMap(db);
 
     if (!deletedLocally && !deletedInCloud) {
-      res.json({ deletedId: id, radioTracks: enrichedTracks, alreadyAbsent: true });
+      res.json({
+        deletedId: id,
+        radioTracks: enrichedTracks,
+        radioDailyPlaylists: dailyPlaylists,
+        alreadyAbsent: true,
+      });
       return;
     }
 
-    res.json({ deletedId: id, radioTracks: enrichedTracks });
+    res.json({
+      deletedId: id,
+      radioTracks: enrichedTracks,
+      radioDailyPlaylists: dailyPlaylists,
+    });
   });
 
   // ── Weekly Music Selection (beside Radio, Admin CRUD) ─────────────────

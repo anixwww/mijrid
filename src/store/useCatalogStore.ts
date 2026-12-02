@@ -6,6 +6,8 @@ import type {
   HomePayload,
   Poem,
   ProseWork,
+  RadioDailyPlaylist,
+  RadioStationId,
   RadioTrack,
   StoreProduct,
   WeeklyMusicSelection,
@@ -87,8 +89,20 @@ export function applyCatalogMeOverlay(
       ...(catalog.radioTracks
         ? {
             radioTracks: catalog.radioTracks.map((t) => {
-              if (!t.isLiked && !t.embedTargetUrl && typeof t.playsCount !== 'number') return t;
-              const { embedTargetUrl: _drop, playsCount: _dropPlays, ...rest } = t;
+              if (
+                !t.isLiked &&
+                !t.embedTargetUrl &&
+                typeof t.playsCount !== 'number' &&
+                !t.lastPlayedAt
+              ) {
+                return t;
+              }
+              const {
+                embedTargetUrl: _drop,
+                playsCount: _dropPlays,
+                lastPlayedAt: _dropLastPlayed,
+                ...rest
+              } = t;
               return { ...rest, isLiked: false };
             }),
           }
@@ -168,7 +182,10 @@ interface CatalogState {
   setPoemViews: (poemId: string, viewsCount: number) => void;
   setBlogViews: (postId: string, viewsCount: number) => void;
   updateHomeFields: (patch: Partial<HomePayload>) => void;
-  setRadioTracksInCatalog: (tracks: RadioTrack[]) => void;
+  setRadioTracksInCatalog: (
+    tracks: RadioTrack[],
+    dailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>
+  ) => void;
   updateRadioTrackLikeInCatalog: (trackId: string, likesCount: number, isLiked: boolean) => void;
   updateRadioTrackPlaysInCatalog: (trackId: string, playsCount: number) => void;
   setWeeklySelectionsInCatalog: (selections: WeeklyMusicSelection[]) => void;
@@ -408,7 +425,7 @@ export const useCatalogStore = create<CatalogState>((set) => ({
         homeShell: nextShell,
       };
     }),
-  setRadioTracksInCatalog: (tracks) =>
+  setRadioTracksInCatalog: (tracks, dailyPlaylists) =>
     set((state) => {
       const merged =
         state.catalogMe?.authenticated
@@ -424,7 +441,13 @@ export const useCatalogStore = create<CatalogState>((set) => ({
             })
           : tracks;
       return {
-        catalog: state.catalog ? { ...state.catalog, radioTracks: merged } : state.catalog,
+        catalog: state.catalog
+          ? {
+              ...state.catalog,
+              radioTracks: merged,
+              ...(dailyPlaylists ? { radioDailyPlaylists: dailyPlaylists } : {}),
+            }
+          : state.catalog,
       };
     }),
   updateRadioTrackLikeInCatalog: (trackId, likesCount, isLiked) =>

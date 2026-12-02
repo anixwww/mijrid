@@ -256,6 +256,14 @@ test('POST /api/author/reset-for-launch clears all activity/stats while keeping 
     db.poemViews = { 'poem-launch-1': 42 };
     db.blogViews = { 'blog-launch-1': 17 };
     db.radioPlayCounts = { 'radio-launch-1': 9 };
+    db.radioLastPlayedAt = { 'radio-launch-1': new Date().toISOString() };
+    db.radioDailyPlaylists = {
+      '2026-12-02:indie': {
+        dateKey: '2026-12-02',
+        station: 'indie',
+        trackIds: ['radio-launch-1'],
+      },
+    };
     db.weeklyMusicViews = { 'wmus-1': 12 };
     db.weeklyMusicViewerIds = { 'wmus-1': ['v1', 'v2'] };
     db.visitorIpHashes = ['hash1', 'hash2'];
@@ -599,6 +607,8 @@ test('POST /api/author/reset-for-launch clears all activity/stats while keeping 
     assert.deepStrictEqual(reloaded.poemViews, {});
     assert.deepStrictEqual(reloaded.blogViews, {});
     assert.deepStrictEqual(reloaded.radioPlayCounts, {});
+    assert.deepStrictEqual(reloaded.radioLastPlayedAt, {});
+    assert.deepStrictEqual(reloaded.radioDailyPlaylists, {});
     assert.deepStrictEqual(reloaded.weeklyMusicViews, {});
     assert.deepStrictEqual(reloaded.weeklyMusicViewerIds, {});
     assert.deepStrictEqual(reloaded.visitorIpHashes, []);

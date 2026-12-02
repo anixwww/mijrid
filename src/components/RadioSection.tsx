@@ -27,10 +27,12 @@ import {
 } from 'react';
 import { useOnlineStatus } from '../hooks/useOnlineStatus.ts';
 import { useToggleTrackLike } from '../hooks/useToggleTrackLike.ts';
+import { useCatalogStore } from '../store/useCatalogStore.ts';
 import type { RadioPlaybackScope } from '../store/useRadioStore.ts';
 import {
   RADIO_STATIONS,
   type GuestUser,
+  type RadioDailyPlaylist,
   type RadioStationId,
   type RadioTrack,
 } from '../types.ts';
@@ -230,6 +232,7 @@ export const RadioSection = memo(function RadioSection({
   const isOnline = useOnlineStatus();
   const isAuthorized = Boolean(guestUser);
   const dailyDateKey = useRadioDailyDateKey();
+  const serverDailyPlaylists = useCatalogStore((s) => s.catalog?.radioDailyPlaylists);
 
   useEffect(() => {
     if (playbackScope === 'wave') {
@@ -240,21 +243,45 @@ export const RadioSection = memo(function RadioSection({
   }, [playbackScope]);
 
   const indieRepertoireResult = useMemo(
-    () => selectRadioStationRepertoire(allTracks, 'indie', dailyDateKey),
-    [allTracks, dailyDateKey]
+    () =>
+      selectRadioStationRepertoire(
+        allTracks,
+        'indie',
+        dailyDateKey,
+        serverDailyPlaylists?.indie
+      ),
+    [allTracks, dailyDateKey, serverDailyPlaylists?.indie]
   );
   const electronicRepertoireResult = useMemo(
-    () => selectRadioStationRepertoire(allTracks, 'electronic', dailyDateKey),
-    [allTracks, dailyDateKey]
+    () =>
+      selectRadioStationRepertoire(
+        allTracks,
+        'electronic',
+        dailyDateKey,
+        serverDailyPlaylists?.electronic
+      ),
+    [allTracks, dailyDateKey, serverDailyPlaylists?.electronic]
   );
 
   const indieAllTracks = useMemo(
-    () => getAllStationTracksOrdered(allTracks, 'indie', dailyDateKey),
-    [allTracks, dailyDateKey]
+    () =>
+      getAllStationTracksOrdered(
+        allTracks,
+        'indie',
+        dailyDateKey,
+        serverDailyPlaylists?.indie
+      ),
+    [allTracks, dailyDateKey, serverDailyPlaylists?.indie]
   );
   const electronicAllTracks = useMemo(
-    () => getAllStationTracksOrdered(allTracks, 'electronic', dailyDateKey),
-    [allTracks, dailyDateKey]
+    () =>
+      getAllStationTracksOrdered(
+        allTracks,
+        'electronic',
+        dailyDateKey,
+        serverDailyPlaylists?.electronic
+      ),
+    [allTracks, dailyDateKey, serverDailyPlaylists?.electronic]
   );
 
   const stationCounts = useMemo(
@@ -411,6 +438,7 @@ export const RadioSection = memo(function RadioSection({
         playlistTitle?: string | null;
         activatedTrackId?: string | null;
         radioTracks?: RadioTrack[];
+        radioDailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>;
       };
       if (!res.ok) {
         setAdminMessage({
@@ -434,6 +462,10 @@ export const RadioSection = memo(function RadioSection({
         } catch {
           // Structured error logged; server copy remains persisted
         }
+      }
+
+      if (data.radioDailyPlaylists) {
+        useCatalogStore.getState().setRadioTracksInCatalog(mergedTracks, data.radioDailyPlaylists);
       }
 
       const activateId =
@@ -489,14 +521,24 @@ export const RadioSection = memo(function RadioSection({
 
     try {
       const serverDeletePromise = getAdminToken()
-        .then((token) =>
-          token
-            ? fetch(`/api/author/radio/tracks/${encodeURIComponent(track.id)}`, {
-                method: 'DELETE',
-                headers: { Authorization: `Bearer ${token}` },
-              }).then((res) => res.ok)
-            : false
-        )
+        .then(async (token) => {
+          if (!token) return false;
+          const res = await fetch(`/api/author/radio/tracks/${encodeURIComponent(track.id)}`, {
+            method: 'DELETE',
+            headers: { Authorization: `Bearer ${token}` },
+          });
+          if (!res.ok) return false;
+          const body = (await res.json().catch(() => null)) as {
+            radioTracks?: RadioTrack[];
+            radioDailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>;
+          } | null;
+          if (body?.radioDailyPlaylists) {
+            useCatalogStore
+              .getState()
+              .setRadioTracksInCatalog(body.radioTracks ?? nextAll, body.radioDailyPlaylists);
+          }
+          return true;
+        })
         .catch(() => false);
 
       const firestoreDeletePromise = deleteRadioTrackFromFirestore(track.id).catch(() => false);
@@ -1067,9 +1109,7 @@ export const RadioSection = memo(function RadioSection({
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted dark:text-sandstone">
               <span>
                 {waveViewMode === 'repertoire'
-                  ? isAdmin
-                    ? 'Топ-10 за лайками + пісні з найменшою кількістю прослуховувань.'
-                    : 'Щодня оновлюється: Топ-10 за вподобаннями + добірка хвилі у ротації.'
+                  ? 'Щоденний етер оновлюється раз на добу з урахуванням вподобань, прослуховувань і давності відтворення.'
                   : `Повний каталог хвилі «${activeStationLabel}».`}
               </span>
 
@@ -1179,7 +1219,7 @@ export const RadioSection = memo(function RadioSection({
                             <>
                               <span className="mx-1.5 opacity-50">·</span>
                               <span className="text-pine dark:text-emerald-300/90 font-medium">
-                                {isAdmin ? 'Мін. просл.' : 'У ротації'}
+                                У ротації
                               </span>
                             </>
                           )}

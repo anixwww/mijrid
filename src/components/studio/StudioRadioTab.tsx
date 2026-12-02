@@ -1,17 +1,28 @@
 import { ArrowDown, ArrowUp, ExternalLink, Headphones, ListMusic, Loader2, MoreHorizontal, Play, Radio, Search, Trash2 } from 'lucide-react';
 import { useMemo, useState, type FormEvent } from 'react';
-import { RADIO_STATIONS, type RadioStationId, type RadioTrack } from '../../types.ts';
+import { useCatalogStore } from '../../store/useCatalogStore.ts';
+import {
+  RADIO_STATIONS,
+  type RadioDailyPlaylist,
+  type RadioStationId,
+  type RadioTrack,
+} from '../../types.ts';
 import {
   deleteRadioTrackFromFirestore,
   reorderRadioTracksInFirestore,
   saveRadioTracksToFirestore,
 } from '../../utils/radioFirestore.ts';
 import { selectRadioStationRepertoire } from '../../utils/radioRepertoire.ts';
+import { useRadioDailyDateKey } from '../../utils/radioSelectors.ts';
 import { STUDIO_INPUT_CLASS, type GetAuthHeadersFn } from './studioShared.ts';
 
 interface StudioRadioTabProps {
   radioTracks: RadioTrack[];
   setRadioTracks: (tracks: RadioTrack[]) => void;
+  radioDailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>;
+  onRadioDailyPlaylistsChange?: (
+    playlists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>
+  ) => void;
   getAuthHeaders: GetAuthHeadersFn;
   setFeedback: (msg: string | null) => void;
   onRadioTracksChanged?: (
@@ -38,11 +49,16 @@ function mergeTrackLists(current: RadioTrack[], added: RadioTrack[]): RadioTrack
 export function StudioRadioTab({
   radioTracks,
   setRadioTracks,
+  radioDailyPlaylists,
+  onRadioDailyPlaylistsChange,
   getAuthHeaders,
   setFeedback,
   onRadioTracksChanged,
   onCatalogUpdated,
 }: StudioRadioTabProps) {
+  const dailyDateKey = useRadioDailyDateKey();
+  const catalogDailyPlaylists = useCatalogStore((s) => s.catalog?.radioDailyPlaylists);
+  const effectiveDailyPlaylists = radioDailyPlaylists ?? catalogDailyPlaylists;
   const [selectedStation, setSelectedStation] = useState<RadioStationId>('indie');
   const [radioUrlDraft, setRadioUrlDraft] = useState('');
   const [radioImporting, setRadioImporting] = useState(false);
@@ -72,12 +88,24 @@ export function StudioRadioTab({
   );
 
   const indieRepertoire = useMemo(
-    () => selectRadioStationRepertoire(radioTracks, 'indie'),
-    [radioTracks]
+    () =>
+      selectRadioStationRepertoire(
+        radioTracks,
+        'indie',
+        dailyDateKey,
+        effectiveDailyPlaylists?.indie
+      ),
+    [radioTracks, dailyDateKey, effectiveDailyPlaylists?.indie]
   );
   const electronicRepertoire = useMemo(
-    () => selectRadioStationRepertoire(radioTracks, 'electronic'),
-    [radioTracks]
+    () =>
+      selectRadioStationRepertoire(
+        radioTracks,
+        'electronic',
+        dailyDateKey,
+        effectiveDailyPlaylists?.electronic
+      ),
+    [radioTracks, dailyDateKey, effectiveDailyPlaylists?.electronic]
   );
 
   const stationRepertoire =
@@ -127,6 +155,7 @@ export function StudioRadioTab({
         playlistTitle?: string | null;
         activatedTrackId?: string | null;
         radioTracks?: RadioTrack[];
+        radioDailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>;
       };
       if (!res.ok) {
         setFeedback(data.error || 'Не вдалося додати трек або плейлист із SoundCloud.');
@@ -147,6 +176,11 @@ export function StudioRadioTab({
         } catch {
           // Handled via structured Firestore logger; server copy remains saved
         }
+      }
+
+      if (data.radioDailyPlaylists) {
+        onRadioDailyPlaylistsChange?.(data.radioDailyPlaylists);
+        useCatalogStore.getState().setRadioTracksInCatalog(mergedTracks, data.radioDailyPlaylists);
       }
 
       setRadioTracks(mergedTracks);
@@ -288,7 +322,21 @@ export function StudioRadioTab({
           orderedIds: reorderedStation.map((t) => t.id),
           station: selectedStation,
         }),
-      }).catch(() => {});
+      })
+        .then(async (res) => {
+          if (!res.ok) return;
+          const body = (await res.json().catch(() => null)) as {
+            radioTracks?: RadioTrack[];
+            radioDailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>;
+          } | null;
+          if (body?.radioDailyPlaylists) {
+            onRadioDailyPlaylistsChange?.(body.radioDailyPlaylists);
+            useCatalogStore
+              .getState()
+              .setRadioTracksInCatalog(body.radioTracks ?? nextAll, body.radioDailyPlaylists);
+          }
+        })
+        .catch(() => {});
     }
 
     try {
@@ -316,7 +364,20 @@ export function StudioRadioTab({
             method: 'DELETE',
             headers,
           })
-            .then((res) => res.ok)
+            .then(async (res) => {
+              if (!res.ok) return false;
+              const body = (await res.json().catch(() => null)) as {
+                radioTracks?: RadioTrack[];
+                radioDailyPlaylists?: Partial<Record<RadioStationId, RadioDailyPlaylist>>;
+              } | null;
+              if (body?.radioDailyPlaylists) {
+                onRadioDailyPlaylistsChange?.(body.radioDailyPlaylists);
+                useCatalogStore
+                  .getState()
+                  .setRadioTracksInCatalog(body.radioTracks ?? nextAll, body.radioDailyPlaylists);
+              }
+              return true;
+            })
             .catch(() => false)
         : Promise.resolve(false);
 
@@ -566,7 +627,7 @@ export function StudioRadioTab({
                 </span>
               ) : (
                 <span>
-                  В активному ефірі: <strong>{stationRepertoire.repertoireTracks.length}</strong> треків (Топ-10 за лайками + пісні з найменшою кількістю прослуховувань)
+                  В активному ефірі: <strong>{stationRepertoire.repertoireTracks.length}</strong> треків (щоденний плейлист із БД, формується раз на добу)
                 </span>
               )}
               {!showAllWaves && (
@@ -673,7 +734,7 @@ export function StudioRadioTab({
                       )}
                       {(bucket === 'least_played' || bucket === 'newest' || bucket === 'random') && (
                         <span className="px-2 py-0.5 rounded-md text-xs font-semibold bg-pine/12 text-pine dark:bg-emerald-500/15 dark:text-emerald-300 shrink-0">
-                          Мін. просл. ({likesCount})
+                          У ротації ({likesCount})
                         </span>
                       )}
                       {bucket === null && (

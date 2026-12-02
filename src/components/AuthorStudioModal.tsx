@@ -30,6 +30,7 @@ import type {
   ProseSubmission,
   ProseTag,
   ProseWork,
+  RadioDailyPlaylist,
   RadioStationId,
   RadioTrack,
   SocialLinkItem,
@@ -289,6 +290,9 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
   const [proseTags, setProseTags] = useState<ProseTag[]>([]);
   const [blog, setBlog] = useState<BlogPost[]>([]);
   const [radioTracks, setRadioTracks] = useState<RadioTrack[]>([]);
+  const [radioDailyPlaylists, setRadioDailyPlaylists] = useState<
+    Partial<Record<RadioStationId, RadioDailyPlaylist>> | undefined
+  >(undefined);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [contactMessages, setContactMessages] = useState<ContactMessageRecord[]>([]);
   const [siteFeedback, setSiteFeedback] = useState<FeedbackRecord[]>([]);
@@ -345,11 +349,23 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
                     ...t,
                     likesCount: serverMatch.likesCount ?? t.likesCount ?? 0,
                     playsCount: serverMatch.playsCount ?? t.playsCount ?? 0,
+                    ...(serverMatch.lastPlayedAt ? { lastPlayedAt: serverMatch.lastPlayedAt } : {}),
+                    ...(typeof serverMatch.inRepertoire === 'boolean'
+                      ? {
+                          inRepertoire: serverMatch.inRepertoire,
+                          repertoireBucket: serverMatch.repertoireBucket ?? null,
+                        }
+                      : {}),
                   }
                 : t;
             })
           : serverTracks;
       setRadioTracks(mergedTracks);
+      setRadioDailyPlaylists(
+        data.radioDailyPlaylists && typeof data.radioDailyPlaylists === 'object'
+          ? (data.radioDailyPlaylists as Partial<Record<RadioStationId, RadioDailyPlaylist>>)
+          : undefined
+      );
       setOrders(data.orders || []);
       if (typeof data.proseAuthDiscountPercent === 'number') {
         setProseAuthDiscountDraft(String(data.proseAuthDiscountPercent));
@@ -966,6 +982,8 @@ export const AuthorStudioModal = memo(function AuthorStudioModal({
                 <StudioRadioTab
                   radioTracks={radioTracks}
                   setRadioTracks={setRadioTracks}
+                  radioDailyPlaylists={radioDailyPlaylists}
+                  onRadioDailyPlaylistsChange={setRadioDailyPlaylists}
                   getAuthHeaders={getAuthHeaders}
                   setFeedback={setFeedback}
                   onRadioTracksChanged={onRadioTracksChanged}
