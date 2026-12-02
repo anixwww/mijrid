@@ -52,11 +52,21 @@ export interface PoetryBackdropStyle {
 
 const SNOWFALL_STORAGE_KEY = 'dankiv_snowfall_enabled';
 const SNOWFALL_EVENT = 'dankiv:snowfall-changed';
+const HOME_COMMUNITY_HUB_STORAGE_KEY = 'dankiv_home_community_hub_enabled';
 
 function readInitialSnowfallEnabled(): boolean {
   if (typeof window === 'undefined') return true;
   try {
     return localStorage.getItem(SNOWFALL_STORAGE_KEY) !== 'false';
+  } catch {
+    return true;
+  }
+}
+
+function readInitialHomeCommunityHubEnabled(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    return localStorage.getItem(HOME_COMMUNITY_HUB_STORAGE_KEY) !== 'false';
   } catch {
     return true;
   }
@@ -82,6 +92,7 @@ interface UiState {
   poetryImmersionMode: boolean;
   poetrySpaceState: PoetrySpaceState;
   snowfallEnabled: boolean;
+  homeCommunityHubEnabled: boolean;
   newWorkNotification: NewWorkNotificationState | null;
   adminDonationNotification: AdminDonationNotification | null;
   unreadDonationsCount: number;
@@ -118,6 +129,7 @@ interface UiState {
   setPoetryImmersionMode: (active: boolean | ((prev: boolean) => boolean)) => void;
   setPoetrySpaceState: (state: PoetrySpaceState) => void;
   setSnowfallEnabled: (enabled: boolean | ((prev: boolean) => boolean)) => void;
+  setHomeCommunityHubEnabled: (enabled: boolean | ((prev: boolean) => boolean)) => void;
   setNewWorkNotification: (notif: NewWorkNotificationState | null) => void;
   setAdminDonationNotification: (notif: AdminDonationNotification | null) => void;
   setUnreadDonationsCount: (count: number) => void;
@@ -151,6 +163,7 @@ export const useUiStore = create<UiState>((set) => ({
   poetryImmersionMode: false,
   poetrySpaceState: { swipeDirection: 1 },
   snowfallEnabled: readInitialSnowfallEnabled(),
+  homeCommunityHubEnabled: readInitialHomeCommunityHubEnabled(),
   newWorkNotification: null,
   adminDonationNotification: null,
   unreadDonationsCount: 0,
@@ -206,6 +219,19 @@ export const useUiStore = create<UiState>((set) => ({
         window.dispatchEvent(new CustomEvent(SNOWFALL_EVENT, { detail: { enabled: next } }));
       }
       return { snowfallEnabled: next };
+    }),
+  setHomeCommunityHubEnabled: (enabled) =>
+    set((state) => {
+      const next =
+        typeof enabled === 'function' ? enabled(state.homeCommunityHubEnabled) : enabled;
+      if (typeof window !== 'undefined') {
+        try {
+          localStorage.setItem(HOME_COMMUNITY_HUB_STORAGE_KEY, next ? 'true' : 'false');
+        } catch {
+          // Ignore storage error
+        }
+      }
+      return { homeCommunityHubEnabled: next };
     }),
   setNewWorkNotification: (newWorkNotification) => set({ newWorkNotification }),
   setAdminDonationNotification: (adminDonationNotification) => set({ adminDonationNotification }),

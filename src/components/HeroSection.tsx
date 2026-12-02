@@ -38,6 +38,9 @@ const HeroGalleryCarousel = lazy(() =>
 const HeroActionModals = lazy(() =>
   import('./HeroActionModals.tsx').then((mod) => ({ default: mod.HeroActionModals }))
 );
+const HeroCommunityHub = lazy(() =>
+  import('./HeroCommunityHub.tsx').then((mod) => ({ default: mod.HeroCommunityHub }))
+);
 
 interface HeroSectionProps {
   heroLeadText: string;
@@ -294,8 +297,8 @@ export const HeroSection = memo(function HeroSection({
   const [activeModal, setActiveModal] = useState<HeroModalKind | null>(null);
   const [pendingMenuOpen, setPendingMenuOpen] = useState(false);
   const [failedPhotoUrls, setFailedPhotoUrls] = useState<Record<string, true>>({});
-  const latestGhostMessage = useUiStore((s) => s.latestGhostMessage);
   const setLatestGhostMessage = useUiStore((s) => s.setLatestGhostMessage);
+  const homeCommunityHubEnabled = useUiStore((s) => s.homeCommunityHubEnabled);
   const newWeeklyMusicCount = useUiStore((s) => s.newWeeklyMusicCount);
   const radioListenersCount = useRadioStore((s) => s.radioListenersCount);
 
@@ -800,76 +803,61 @@ export const HeroSection = memo(function HeroSection({
             />
           </Suspense>
         </div>
-
-        <AnimatePresence>
-          {guestUser && latestGhostMessage && (
-            <m.div
-              key={`ghost-${latestGhostMessage.id}`}
-              initial={{ opacity: 0, y: -4 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.28, ease: [0.16, 1, 0.3, 1] }}
-              className="pointer-events-none absolute left-3 right-3 sm:left-6 sm:right-6 top-full mt-1.5 z-40 flex justify-start"
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  setLatestGhostMessage(null);
-                  onOpenChat();
-                }}
-                className="pointer-events-auto max-w-full sm:max-w-md bg-transparent border-0 p-0 text-left cursor-pointer group/ghost"
-              >
-                <span className="inline-flex items-center gap-1.5 max-w-full text-[11px] font-semibold text-pine dark:text-emerald-300 drop-shadow-[0_1px_2px_rgba(255,255,255,0.9)] dark:drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)]">
-                  <span className="truncate max-w-[180px] sm:max-w-[240px]">
-                    {latestGhostMessage.authorName}
-                  </span>
-                  <span className="text-[10px] font-normal text-ink-muted dark:text-cream/65 shrink-0">
-                    · щойно
-                  </span>
-                </span>
-                <p className="text-xs sm:text-[13px] font-medium text-ink dark:text-cream/95 line-clamp-2 leading-snug drop-shadow-[0_1px_2px_rgba(255,255,255,0.9)] dark:drop-shadow-[0_1px_4px_rgba(0,0,0,0.9)] group-hover/ghost:underline">
-                  «{latestGhostMessage.text}»
-                </p>
-              </button>
-            </m.div>
-          )}
-        </AnimatePresence>
       </header>
 
-      {/* Author Identity, Full-Width Frameless Gallery & Quick Actions */}
-      <div className="relative z-10 w-full flex flex-col items-center">
-        <m.div
-          initial={{ opacity: 0, y: 22 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1] }}
-          className="w-full max-w-4xl mx-auto px-4 sm:px-6 pt-6 sm:pt-8 pb-6 sm:pb-8 flex flex-col items-center text-center"
+      {guestUser && homeCommunityHubEnabled ? (
+        <Suspense
+          fallback={
+            <div className="relative z-10 w-full max-w-5xl mx-auto px-3 sm:px-6 py-10 text-xs text-ink-muted dark:text-parchment/60">
+              Завантаження чату та рейтингу...
+            </div>
+          }
         >
-          <h1 onClick={handleColophonTap} className="flex flex-col items-center">
-            <span className="sr-only">Андрій Даньків</span>
-            <SignatureLogo />
-          </h1>
-        </m.div>
+          <HeroCommunityHub
+            guestUser={guestUser}
+            isAdmin={isAdmin}
+            getGuestToken={getGuestToken}
+            onOpenChat={onOpenChat}
+            onOpenLeaderboard={onOpenLeaderboard}
+            onOpenRadio={onOpenRadio}
+          />
+        </Suspense>
+      ) : (
+        /* Author Identity & Full-Width Frameless Gallery */
+        <div className="relative z-10 w-full flex flex-col items-center">
+          <m.div
+            initial={{ opacity: 0, y: 22 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1] }}
+            className="w-full max-w-4xl mx-auto px-4 sm:px-6 pt-6 sm:pt-8 pb-6 sm:pb-8 flex flex-col items-center text-center"
+          >
+            <h1 onClick={handleColophonTap} className="flex flex-col items-center">
+              <span className="sr-only">Андрій Даньків</span>
+              <SignatureLogo />
+            </h1>
+          </m.div>
 
-        {/* Full-Width Frameless Author Photo Gallery */}
-        <m.div
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          transition={{ duration: 0.42, delay: 0.14, ease: [0.16, 1, 0.3, 1] }}
-          className="group relative z-10 w-full h-[340px] sm:h-[440px] md:h-[520px] lg:h-[580px] overflow-hidden select-none"
-        >
-          {galleryPhotos.length > 1 ? (
-            <Suspense fallback={firstPhotoElement}>
-              <HeroGalleryCarousel
-                photos={galleryPhotos}
-                pausedByModal={activeModal !== null}
-                onPhotoFailed={handleMarkPhotoFailed}
-              />
-            </Suspense>
-          ) : (
-            firstPhotoElement
-          )}
-        </m.div>
-      </div>
+          {/* Full-Width Frameless Author Photo Gallery */}
+          <m.div
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: 0.42, delay: 0.14, ease: [0.16, 1, 0.3, 1] }}
+            className="group relative z-10 w-full h-[340px] sm:h-[440px] md:h-[520px] lg:h-[580px] overflow-hidden select-none"
+          >
+            {galleryPhotos.length > 1 ? (
+              <Suspense fallback={firstPhotoElement}>
+                <HeroGalleryCarousel
+                  photos={galleryPhotos}
+                  pausedByModal={activeModal !== null}
+                  onPhotoFailed={handleMarkPhotoFailed}
+                />
+              </Suspense>
+            ) : (
+              firstPhotoElement
+            )}
+          </m.div>
+        </div>
+      )}
 
       {/* Home Repeaters, Quick Actions, Store Highlights & Latest Feedback */}
       {(() => {
