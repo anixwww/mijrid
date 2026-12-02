@@ -21,7 +21,10 @@ import type {
   TelegramSubscriptionState,
   WeeklyMusicSelection,
 } from '../types.ts';
-import { useAllRadioTracks } from '../utils/radioSelectors.ts';
+import {
+  ensureCatalogItemReady,
+  playOrToggleChatRadioAttachment,
+} from '../utils/chatPlayback.ts';
 import {
   SEEN_STORE_ACTIVITY_KEY,
   syncUnseenStoreActivity,
@@ -129,7 +132,7 @@ export const AppOverlays = memo(function AppOverlays({
   handlePrefetchSection,
   handleOpenSectionItem,
   handleOpenDrawerFromNav,
-  handleOpenRadioStable,
+  handleOpenRadioStable: _handleOpenRadioStable,
   handleHeroLeadUpdated,
   handleAuthorAboutUpdated,
   handleAuthorPhotoUpdated,
@@ -186,11 +189,8 @@ export const AppOverlays = memo(function AppOverlays({
   const clearDeviceLibraryStore = useCartStore((s) => s.clearDeviceLibrary);
   const radioEngineRequested = useRadioStore((s) => s.radioEngineRequested);
   const radioIsPlaying = useRadioStore((s) => s.radioIsPlaying);
-  const selectRadioTrack = useRadioStore((s) => s.handlers.selectTrack);
-  const changeRadioStation = useRadioStore((s) => s.handlers.changeStation);
   const weeklyEngineRequested = useWeeklyMusicStore((s) => s.engineRequested);
   const weeklyIsPlaying = useWeeklyMusicStore((s) => s.isPlaying);
-  const allRadioTracks = useAllRadioTracks();
   const [unseenStoreCount, setUnseenStoreCount] = useState(0);
 
   useEffect(() => retainPwaUpdater(), []);
@@ -345,28 +345,23 @@ export const AppOverlays = memo(function AppOverlays({
 
   const handleOpenChatAttachment = useCallback(
     (attachment: ChatMessageAttachment) => {
+      if (attachment.type === 'radio') {
+        void playOrToggleChatRadioAttachment(attachment);
+        return;
+      }
       setChatOpen(false);
       if (attachment.type === 'poem') {
+        void ensureCatalogItemReady('poem', attachment.id);
         handleOpenSectionItem('poetry', attachment.id);
       } else if (attachment.type === 'prose') {
+        void ensureCatalogItemReady('prose', attachment.id);
         handleOpenSectionItem('prose', attachment.id);
-      } else if (attachment.type === 'radio') {
-        const track = allRadioTracks.find((t) => t.id === attachment.id);
-        if (track?.station) {
-          changeRadioStation(track.station);
-        }
-        selectRadioTrack(attachment.id, true, 'repertoire');
-        handleOpenRadioStable();
+      } else if (attachment.type === 'product') {
+        void ensureCatalogItemReady('product', attachment.id);
+        handleOpenSectionItem('store', attachment.id);
       }
     },
-    [
-      allRadioTracks,
-      changeRadioStation,
-      handleOpenRadioStable,
-      handleOpenSectionItem,
-      selectRadioTrack,
-      setChatOpen,
-    ]
+    [handleOpenSectionItem, setChatOpen]
   );
 
   return (

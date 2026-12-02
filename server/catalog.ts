@@ -137,6 +137,7 @@ import {
   type UserBadgesLookup,
 } from './auth.ts';
 import { hashBuyerEmailLookup } from './payments.ts';
+import { appendSystemNewsMessage, SYSTEM_NEWS_AUTHOR_UID } from './chat.ts';
 
 export const CATALOG_TEXT_MAX_CHARS = 220;
 export const CATALOG_TEXT_CUT_CHARS = 160;
@@ -622,6 +623,9 @@ export function enrichChatMessageWithBadges(
   photoLookup?: AccountPhotoLookup,
   donorTextLookup?: AccountDonorTextLookup
 ): GlobalChatMessage {
+  if (msg.isSystem || msg.authorUid === SYSTEM_NEWS_AUTHOR_UID) {
+    return msg;
+  }
   const authorBadges = badgeLookup.get(msg.authorUid, msg.authorName);
   const resolvedPhoto =
     (typeof msg.authorPhotoUrl === 'string' && msg.authorPhotoUrl.trim()) ||
@@ -2978,6 +2982,22 @@ export function registerCatalogRoutes(app: express.Express): void {
     }
 
     const existingTrack = db.radioTracks.find((t) => t.id === trackId);
+    if (!alreadyLiked && existingTrack) {
+      const actorName = auth.account.displayName || 'Слухач';
+      appendSystemNewsMessage(db, {
+        systemKind: 'user_like',
+        dedupeKey: `like:${auth.account.uid}:radio:${existingTrack.id}`,
+        dedupeWindowMs: 10 * 60 * 1000,
+        text: `${actorName} вподобав(ла) пісню «${existingTrack.title}»`,
+        attachment: {
+          type: 'radio',
+          id: existingTrack.id,
+          title: existingTrack.title.slice(0, 160),
+          subtitle: (existingTrack.artist || 'Радіо').slice(0, 100),
+          station: existingTrack.station === 'electronic' ? 'electronic' : 'indie',
+        },
+      });
+    }
     const likesCount = computeRadioTrackLikesCount(trackId, db);
     const isStrictAdmin = auth.provider === 'google' && auth.isAdmin;
     res.json({
@@ -3522,6 +3542,22 @@ export function registerCatalogRoutes(app: express.Express): void {
     } else if (auth.account.googleUid) {
       recordCloudPoemLikeState(id, auth.account.googleUid, !alreadyLiked);
       hydratedGuestLikesUids.delete(auth.account.googleUid);
+    }
+
+    if (!alreadyLiked) {
+      const actorName = auth.account.displayName || 'Читач';
+      appendSystemNewsMessage(db, {
+        systemKind: 'user_like',
+        dedupeKey: `like:${auth.account.uid}:poem:${poem.id}`,
+        dedupeWindowMs: 10 * 60 * 1000,
+        text: `${actorName} вподобав(ла) вірш «${poem.title}»`,
+        attachment: {
+          type: 'poem',
+          id: poem.id,
+          title: poem.title.slice(0, 160),
+          subtitle: (poem.cycle || (poem.year ? String(poem.year) : 'Поезія')).slice(0, 100),
+        },
+      });
     }
 
     res.json({
@@ -5114,6 +5150,22 @@ function hasPaidProseAccess(
         }
       }
 
+      if (review) {
+        const snippet = cleanComment.length > 90 ? `${cleanComment.slice(0, 90)}…` : cleanComment;
+        appendSystemNewsMessage(db, {
+          systemKind: 'user_comment',
+          dedupeKey: `comment:${review.id}`,
+          text: `${cleanName} прокоментував(ла) вірш «${poem.title}»: «${snippet}»`,
+          attachment: {
+            type: 'poem',
+            id: poem.id,
+            title: poem.title.slice(0, 160),
+            subtitle: (poem.cycle || (poem.year ? String(poem.year) : 'Поезія')).slice(0, 100),
+          },
+          createdAt: review.createdAt,
+        });
+      }
+
       const badgeLookup = createBadgeLookup(db);
       const photoLookup = createAccountPhotoLookup(db);
       res.status(201).json({
@@ -5228,6 +5280,22 @@ function hasPaidProseAccess(
         }
       }
 
+      if (review) {
+        const snippet = cleanComment.length > 90 ? `${cleanComment.slice(0, 90)}…` : cleanComment;
+        appendSystemNewsMessage(db, {
+          systemKind: 'user_comment',
+          dedupeKey: `comment:${review.id}`,
+          text: `${cleanName} прокоментував(ла) прозу «${work.title}»: «${snippet}»`,
+          attachment: {
+            type: 'prose',
+            id: work.id,
+            title: work.title.slice(0, 160),
+            subtitle: (work.genre || 'Проза').slice(0, 100),
+          },
+          createdAt: review.createdAt,
+        });
+      }
+
       const badgeLookup = createBadgeLookup(db);
       const photoLookup = createAccountPhotoLookup(db);
       res.status(201).json({
@@ -5323,6 +5391,22 @@ function hasPaidProseAccess(
       if (cloudTasks.length > 0) {
         await Promise.allSettled(cloudTasks);
       }
+    }
+
+    if (review) {
+      const snippet = cleanComment.length > 90 ? `${cleanComment.slice(0, 90)}…` : cleanComment;
+      appendSystemNewsMessage(db, {
+        systemKind: 'user_comment',
+        dedupeKey: `comment:${review.id}`,
+        text: `${cleanName} залишив(ла) відгук про «${product.title}»: «${snippet}»`,
+        attachment: {
+          type: 'product',
+          id: product.id,
+          title: product.title.slice(0, 160),
+          subtitle: `${product.priceUah} ₴ · ${product.subtitle || 'Крамниця'}`.slice(0, 100),
+        },
+        createdAt: review.createdAt,
+      });
     }
 
     const badgeLookup = createBadgeLookup(db);

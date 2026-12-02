@@ -10,6 +10,7 @@ import {
   type ChatMetaState,
   type ChatMutedUserEntry,
   type ChatReportRecord,
+  type ChatSystemNewsKind,
   type GlobalChatMessage,
 } from '../src/types.ts';
 import {
@@ -48,7 +49,9 @@ import {
 export const CHAT_EDIT_WINDOW_MS = 5 * 60 * 1000;
 export const MAX_STORED_CHAT_MESSAGES = 1000;
 export const DEFAULT_CHAT_PAGE_LIMIT = 100;
-const VALID_ATTACHMENT_TYPES = new Set<ChatAttachmentType>(['poem', 'prose', 'radio']);
+export const SYSTEM_NEWS_AUTHOR_UID = 'system_news';
+export const SYSTEM_NEWS_AUTHOR_NAME = 'Новини сайту';
+const VALID_ATTACHMENT_TYPES = new Set<ChatAttachmentType>(['poem', 'prose', 'radio', 'product']);
 const VALID_REACTION_SET = new Set<string>(CHAT_REACTION_EMOJIS);
 
 interface ChatClientMeta {
@@ -64,6 +67,7 @@ interface ChatClientMeta {
 
 const chatClients = new Map<WebSocket, ChatClientMeta>();
 const lastChatSentAtByUid = new Map<string, number>();
+const recentSystemNewsByKey = new Map<string, number>();
 
 function broadcastChatEvent(payload: unknown): void {
   const encoded = JSON.stringify(payload);
@@ -317,6 +321,17 @@ export function resolveChatAttachment(
     };
   }
 
+  if (type === 'product') {
+    const product = (db.products || []).find((p) => p.id === id);
+    if (!product) return undefined;
+    return {
+      type: 'product',
+      id: product.id,
+      title: product.title.slice(0, 160),
+      subtitle: `${product.priceUah} ₴ · ${product.subtitle || 'Крамниця'}`.slice(0, 100),
+    };
+  }
+
   const track = (db.radioTracks || []).find((t) => t.id === id);
   if (track) {
     return {
@@ -324,6 +339,7 @@ export function resolveChatAttachment(
       id: track.id,
       title: track.title.slice(0, 160),
       subtitle: (track.artist || 'Радіо').slice(0, 100),
+      station: track.station === 'electronic' ? 'electronic' : 'indie',
     };
   }
   // Allow client-supplied title/subtitle for Firestore-only synced radio tracks
@@ -335,6 +351,9 @@ export function resolveChatAttachment(
       ...(typeof candidate.subtitle === 'string' && candidate.subtitle.trim()
         ? { subtitle: candidate.subtitle.trim().slice(0, 100) }
         : { subtitle: 'Радіо' }),
+      ...(candidate.station === 'electronic' || candidate.station === 'indie'
+        ? { station: candidate.station }
+        : {}),
     };
   }
   return undefined;
@@ -409,7 +428,68 @@ export function broadcastGlobalChatRefresh(db: SiteDatabase): void {
 
 export function resetChatRuntimeState(db: SiteDatabase): void {
   lastChatSentAtByUid.clear();
+  recentSystemNewsByKey.clear();
   broadcastGlobalChatRefresh(db);
+}
+
+export interface AppendSystemNewsParams {
+  systemKind: ChatSystemNewsKind;
+  text: string;
+  attachment?: ChatMessageAttachment;
+  dedupeKey?: string;
+  dedupeWindowMs?: number;
+  createdAt?: string;
+}
+
+export function appendSystemNewsMessage(
+  db: SiteDatabase,
+  params: AppendSystemNewsParams
+): GlobalChatMessage | null {
+  const cleanText = typeof params.text === 'string' ? params.text.trim().slice(0, 600) : '';
+  if (!cleanText) return null;
+
+  const nowMs = Date.now();
+  if (params.dedupeKey) {
+    const windowMs = Math.max(1000, params.dedupeWindowMs ?? 10 * 60 * 1000);
+    const lastMs = recentSystemNewsByKey.get(params.dedupeKey);
+    if (lastMs && nowMs - lastMs < windowMs) {
+      return null;
+    }
+    recentSystemNewsByKey.set(params.dedupeKey, nowMs);
+    if (recentSystemNewsByKey.size > 500) {
+      for (const [k, ts] of recentSystemNewsByKey.entries()) {
+        if (nowMs - ts > 30 * 60 * 1000) {
+          recentSystemNewsByKey.delete(k);
+        }
+      }
+    }
+  }
+
+  const record: GlobalChatMessage = {
+    id: `news_${nowMs.toString(36)}_${crypto.randomBytes(4).toString('hex')}`,
+    authorUid: SYSTEM_NEWS_AUTHOR_UID,
+    authorName: SYSTEM_NEWS_AUTHOR_NAME,
+    isSystem: true,
+    systemKind: params.systemKind,
+    text: cleanText,
+    ...(params.attachment ? { attachment: params.attachment } : {}),
+    createdAt: params.createdAt || new Date(nowMs).toISOString(),
+  };
+
+  if (!Array.isArray(db.chatMessages)) {
+    db.chatMessages = [];
+  }
+  db.chatMessages.push(record);
+  if (db.chatMessages.length > MAX_STORED_CHAT_MESSAGES) {
+    db.chatMessages = db.chatMessages.slice(-MAX_STORED_CHAT_MESSAGES);
+  }
+
+  saveDatabase(db, { bumpCatalogRevision: false, flushDelayMs: 1500, slices: ['community'] });
+  broadcastChatEvent({
+    type: 'chat:message',
+    message: record,
+  });
+  return record;
 }
 
 export function appendChatMessage(
@@ -565,6 +645,9 @@ export function editChatMessage(
   const target = db.chatMessages.find((m) => m.id === id);
   if (!target) {
     return { ok: false, status: 404, error: 'Повідомлення не знайдено.' };
+  }
+  if (target.isSystem || target.authorUid === SYSTEM_NEWS_AUTHOR_UID) {
+    return { ok: false, status: 403, error: 'Системні новини не можна редагувати.' };
   }
   const isOwner =
     target.authorUid === actor.uid ||
@@ -725,6 +808,9 @@ export function setUserChatMute(
   if (cleanTargetUid === actor.uid || (actor.firebaseUid && cleanTargetUid === actor.firebaseUid)) {
     return { ok: false, status: 400, error: 'Не можна заглушити власний акаунт.' };
   }
+  if (cleanTargetUid === SYSTEM_NEWS_AUTHOR_UID) {
+    return { ok: false, status: 400, error: 'Не можна обмежити системну стрічку новин.' };
+  }
 
   const meta = ensureChatMeta(db);
   const mutedUsers = meta.mutedUsers || (meta.mutedUsers = {});
@@ -799,6 +885,9 @@ export function createChatReport(
   const target = (db.chatMessages || []).find((m) => m.id === cleanMsgId);
   if (!target) {
     return { ok: false, status: 404, error: 'Повідомлення не знайдено.' };
+  }
+  if (target.isSystem || target.authorUid === SYSTEM_NEWS_AUTHOR_UID) {
+    return { ok: false, status: 400, error: 'Не можна поскаржитись на системну новину.' };
   }
   const reporterUid = actor.firebaseUid || actor.uid;
   if (target.authorUid === actor.uid || (actor.firebaseUid && target.authorUid === actor.firebaseUid)) {

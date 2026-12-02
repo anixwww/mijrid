@@ -23,6 +23,11 @@ import {
   subscribeGlobalChatMessages,
   type ChatAuthorMeta,
 } from '../utils/chatFirestore.ts';
+import {
+  ensureCatalogItemReady,
+  playOrToggleChatRadioAttachment,
+  refreshCatalogForNewsMessageIfNeeded,
+} from '../utils/chatPlayback.ts';
 import { LEADERBOARD_REFRESH_EVENT } from '../utils/pendingPayments.ts';
 import { useAllRadioTracks } from '../utils/radioSelectors.ts';
 import { fetchJsonWithRetry } from '../utils/safeFetchJson.ts';
@@ -32,6 +37,7 @@ import {
   formatMessageTime,
   getAttachmentTypeLabel,
   renderHighlightedText,
+  SystemNewsIcon,
 } from './chat/chatHelpers.tsx';
 import { UserRankBadges } from './UserRankBadges.tsx';
 
@@ -40,7 +46,7 @@ interface HeroCommunityHubProps {
   isAdmin: boolean;
   showChat?: boolean;
   getGuestToken?: (forceRefresh?: boolean) => Promise<string | null>;
-  onOpenChat: () => void;
+  onOpenChat?: () => void;
   onOpenLeaderboard: () => void;
   onOpenRadio: () => void;
 }
@@ -105,7 +111,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   isAdmin,
   showChat = true,
   getGuestToken,
-  onOpenChat,
+  onOpenChat: _onOpenChat,
   onOpenLeaderboard,
   onOpenRadio,
 }: HeroCommunityHubProps) {
@@ -131,6 +137,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
 
   const [songStationFilter, setSongStationFilter] = useState<SongStationFilter>('all');
   const [topDonors, setTopDonors] = useState<UserLeaderboardResponse['donors']>([]);
+  const [topActivity, setTopActivity] = useState<UserLeaderboardResponse['activity']>([]);
 
   const listContainerRef = useRef<HTMLDivElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -176,7 +183,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
         const incomingIds = new Set<string>();
 
         const captureAuthorMeta = (msg: GlobalChatMessage) => {
-          if (!msg.authorUid) return;
+          if (!msg.authorUid || msg.isSystem || msg.authorUid === 'system_news') return;
           const prevMeta = metaMap[msg.authorUid] || {};
           const nextBadges = msg.authorBadges ?? prevMeta.badges;
           const nextDonor = msg.authorDonorText ?? prevMeta.donorText;
@@ -191,6 +198,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
         };
 
         const enrichWithMeta = (msg: GlobalChatMessage): GlobalChatMessage => {
+          if (msg.isSystem || msg.authorUid === 'system_news') return msg;
           const cachedMeta = msg.authorUid ? metaMap[msg.authorUid] : undefined;
           if (!cachedMeta) return msg;
           return {
@@ -486,6 +494,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
             if (payload.clientMessageId) {
               pendingIdsRef.current.delete(payload.clientMessageId);
             }
+            refreshCatalogForNewsMessageIfNeeded(payload.message);
             mergeIncomingRef.current([payload.message], 'merge');
             setChatError(null);
             if (shouldAutoScrollRef.current) {
@@ -588,8 +597,8 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
     };
   }, [showChat, chatModalOpen, clearPendingTimer, resolveToken, scrollChatToBottom]);
 
-  // Fetch Top-10 Donors for the semi-transparent marquee above chat
-  const fetchTopDonors = useCallback(async () => {
+  // Fetch Top Donors and Top Activity for the semi-transparent marquee above chat
+  const fetchMarqueeData = useCallback(async () => {
     if (!showChat) return;
     try {
       const token = await resolveToken();
@@ -601,8 +610,13 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
         cache: 'no-store',
         retries: 1,
       });
-      if (result.ok && result.data && Array.isArray(result.data.donors)) {
-        setTopDonors(result.data.donors.slice(0, 10));
+      if (result.ok && result.data) {
+        if (Array.isArray(result.data.donors)) {
+          setTopDonors(result.data.donors.slice(0, 3));
+        }
+        if (Array.isArray(result.data.activity)) {
+          setTopActivity(result.data.activity.slice(0, 3));
+        }
       }
     } catch {
       // Ignore transient leaderboard fetch failures for optional marquee
@@ -611,21 +625,21 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
 
   useEffect(() => {
     if (!showChat) return;
-    void fetchTopDonors();
+    void fetchMarqueeData();
     const onRefresh = () => {
-      void fetchTopDonors();
+      void fetchMarqueeData();
     };
     window.addEventListener(LEADERBOARD_REFRESH_EVENT, onRefresh);
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void fetchTopDonors();
+        void fetchMarqueeData();
       }
     }, 30000);
     return () => {
       window.removeEventListener(LEADERBOARD_REFRESH_EVENT, onRefresh);
       window.clearInterval(interval);
     };
-  }, [fetchTopDonors, showChat]);
+  }, [fetchMarqueeData, showChat]);
 
   const sendViaHttp = async (params: {
     id: string;
@@ -810,6 +824,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   const handleAttachmentClick = useCallback(
     (attachment: ChatMessageAttachment) => {
       if (attachment.type === 'poem') {
+        void ensureCatalogItemReady('poem', attachment.id);
         setActiveSection('poetry');
         setDeepLinkItemId(attachment.id);
         window.history.pushState(null, '', `#poetry/${encodeURIComponent(attachment.id)}`);
@@ -817,20 +832,24 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
         return;
       }
       if (attachment.type === 'prose') {
+        void ensureCatalogItemReady('prose', attachment.id);
         setActiveSection('prose');
         setDeepLinkItemId(attachment.id);
         window.history.pushState(null, '', `#prose/${encodeURIComponent(attachment.id)}`);
         window.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
-      const track = allRadioTracks.find((t) => t.id === attachment.id);
-      if (track?.station) {
-        changeRadioStation(track.station);
+      if (attachment.type === 'product') {
+        void ensureCatalogItemReady('product', attachment.id);
+        setActiveSection('store');
+        setDeepLinkItemId(attachment.id);
+        window.history.pushState(null, '', `#store/${encodeURIComponent(attachment.id)}`);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
       }
-      selectRadioTrack(attachment.id, true, 'repertoire');
-      onOpenRadio();
+      void playOrToggleChatRadioAttachment(attachment);
     },
-    [allRadioTracks, changeRadioStation, onOpenRadio, selectRadioTrack, setActiveSection, setDeepLinkItemId]
+    [setActiveSection, setDeepLinkItemId]
   );
 
   const handlePlayTopSong = useCallback(
@@ -874,20 +893,39 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
       .slice(0, 10);
   }, [allRadioTracks, songStationFilter]);
 
-  // Repeat donors smoothly inside one half so short lists still fill the marquee seamlessly
-  const marqueeHalfDonors = useMemo(() => {
-    if (topDonors.length === 0) return [];
-    const repeatCount = topDonors.length < 4 ? Math.ceil(6 / topDonors.length) : 1;
-    const repeated: Array<{ key: string; entry: UserLeaderboardResponse['donors'][number] }> = [];
+  // Combine Top 3 Activity and Top 3 Donors for the marquee items
+  const marqueeItems = useMemo(() => {
+    const list: Array<{ key: string; text: string; icon: 'activity' | 'donation' }> = [];
+    for (const act of topActivity.slice(0, 3)) {
+      list.push({
+        key: `act-${act.uid}`,
+        text: `Топ активність #${act.rank}: ${act.displayName} · ${act.points} балів`,
+        icon: 'activity',
+      });
+    }
+    for (const don of topDonors.slice(0, 3)) {
+      list.push({
+        key: `don-${don.id}`,
+        text: `Топ донат #${don.rank}: ${don.displayName} · ${don.totalAmountUah.toLocaleString('uk-UA')} ₴`,
+        icon: 'donation',
+      });
+    }
+    return list;
+  }, [topActivity, topDonors]);
+
+  const marqueeHalfItems = useMemo(() => {
+    if (marqueeItems.length === 0) return [];
+    const repeatCount = marqueeItems.length < 4 ? Math.ceil(6 / marqueeItems.length) : 1;
+    const repeated: Array<{ key: string; item: (typeof marqueeItems)[number] }> = [];
     for (let r = 0; r < repeatCount; r += 1) {
-      for (const entry of topDonors) {
-        repeated.push({ key: `${r}-${entry.id}`, entry });
+      for (const item of marqueeItems) {
+        repeated.push({ key: `${r}-${item.key}`, item });
       }
     }
     return repeated;
-  }, [topDonors]);
+  }, [marqueeItems]);
 
-  const marqueeDurationSec = Math.max(24, marqueeHalfDonors.length * 4.5);
+  const marqueeDurationSec = Math.max(24, marqueeHalfItems.length * 5);
 
   return (
     <div
@@ -905,52 +943,42 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
         {/* Global Chat (with semi-transparent Top-10 Donors marquee right above it) */}
         {showChat && (
         <div className="min-w-0 flex flex-col">
-          {marqueeHalfDonors.length > 0 && (
+          {marqueeHalfItems.length > 0 && (
             <button
               type="button"
               onClick={onOpenLeaderboard}
-              aria-label="Топ-10 донатерів — відкрити рейтинг"
-              title="Топ-10 донатерів"
-              className="group/donors relative w-full overflow-hidden mb-2 py-1 text-left bg-transparent border-0 opacity-55 hover:opacity-90 transition-opacity duration-200 cursor-pointer [mask-image:linear-gradient(to_right,transparent,black_5%,black_95%,transparent)]"
+              aria-label="Рейтинг активності та донатів — відкрити топ-3"
+              title="Топ-3 активності та донатів"
+              className="group/donors relative w-full overflow-hidden mb-2 py-1 text-left bg-transparent border-0 opacity-60 hover:opacity-95 transition-opacity duration-200 cursor-pointer [mask-image:linear-gradient(to_right,transparent,black_5%,black_95%,transparent)]"
             >
               <div
                 style={{ '--donor-marquee-duration': `${marqueeDurationSec}s` } as React.CSSProperties}
                 className="hero-donor-marquee flex w-max items-center text-[11.5px] text-pine-night dark:text-cream/85 whitespace-nowrap"
               >
-                <div className="flex items-center gap-4 pr-4">
-                  <span className="inline-flex items-center gap-1 text-rose-600/85 dark:text-rose-300/85 font-medium">
-                    <Heart className="w-3 h-3 fill-current" aria-hidden="true" />
-                    <span>Топ-10 донатів:</span>
-                  </span>
-                  {marqueeHalfDonors.map(({ key, entry }) => (
+                <div className="flex items-center gap-5 pr-5">
+                  {marqueeHalfItems.map(({ key, item }) => (
                     <span key={`a-${key}`} className="inline-flex items-center gap-1.5">
-                      <span className="font-mono text-[11px] tabular-nums opacity-75">
-                        #{entry.rank}
-                      </span>
-                      <span className="font-medium">{entry.displayName}</span>
-                      <span className="font-mono tabular-nums opacity-80">
-                        · {entry.totalAmountUah.toLocaleString('uk-UA')} ₴
-                      </span>
+                      {item.icon === 'donation' ? (
+                        <Heart className="w-3 h-3 text-rose-500 fill-current shrink-0" aria-hidden="true" />
+                      ) : (
+                        <Crown className="w-3 h-3 text-amber-500 dark:text-amber-300 shrink-0" aria-hidden="true" />
+                      )}
+                      <span className="font-medium">{item.text}</span>
                     </span>
                   ))}
                 </div>
                 <div
                   aria-hidden="true"
-                  className="hero-donor-marquee-dup flex items-center gap-4 pr-4"
+                  className="hero-donor-marquee-dup flex items-center gap-5 pr-5"
                 >
-                  <span className="inline-flex items-center gap-1 text-rose-600/85 dark:text-rose-300/85 font-medium">
-                    <Heart className="w-3 h-3 fill-current" aria-hidden="true" />
-                    <span>Топ-10 донатів:</span>
-                  </span>
-                  {marqueeHalfDonors.map(({ key, entry }) => (
+                  {marqueeHalfItems.map(({ key, item }) => (
                     <span key={`b-${key}`} className="inline-flex items-center gap-1.5">
-                      <span className="font-mono text-[11px] tabular-nums opacity-75">
-                        #{entry.rank}
-                      </span>
-                      <span className="font-medium">{entry.displayName}</span>
-                      <span className="font-mono tabular-nums opacity-80">
-                        · {entry.totalAmountUah.toLocaleString('uk-UA')} ₴
-                      </span>
+                      {item.icon === 'donation' ? (
+                        <Heart className="w-3 h-3 text-rose-500 fill-current shrink-0" aria-hidden="true" />
+                      ) : (
+                        <Crown className="w-3 h-3 text-amber-500 dark:text-amber-300 shrink-0" aria-hidden="true" />
+                      )}
+                      <span className="font-medium">{item.text}</span>
                     </span>
                   ))}
                 </div>
@@ -958,24 +986,11 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
             </button>
           )}
 
-          <div className="flex items-center justify-between gap-3 pb-2 border-b border-ink/10 dark:border-white/10">
-            <h2 className="text-sm sm:text-[15px] font-semibold text-pine-night dark:text-cream tracking-tight whitespace-nowrap">
-              Глобальний чат
-            </h2>
-            <button
-              type="button"
-              onClick={onOpenChat}
-              className="inline-flex items-center gap-1 py-1 text-xs font-medium text-ink-muted dark:text-parchment/80 hover:text-pine-night dark:hover:text-cream transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <span>Увесь чат</span>
-              <ArrowUpRight className="w-3.5 h-3.5" strokeWidth={1.8} />
-            </button>
-          </div>
-
           <div
             ref={listContainerRef}
             onScroll={handleChatScroll}
-            className="h-[280px] sm:h-[320px] overflow-y-auto overscroll-contain py-3 pr-1 space-y-2.5"
+            aria-label="Глобальний чат"
+            className="h-[280px] sm:h-[320px] overflow-y-auto overscroll-contain border-y border-ink/10 dark:border-white/10 py-3 pr-1 space-y-2.5"
           >
             {loadingChat && visibleMessages.length === 0 ? (
               <p className="py-10 text-center text-xs text-ink-muted dark:text-parchment/60">
@@ -987,19 +1002,37 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
               </p>
             ) : (
               visibleMessages.map((msg) => {
+                const isSystemMsg = Boolean(msg.isSystem || msg.authorUid === 'system_news');
                 const isOwn =
-                  msg.authorUid === guestUser.uid ||
-                  (Boolean(guestUser.firebaseUid) && msg.authorUid === guestUser.firebaseUid);
+                  !isSystemMsg &&
+                  (msg.authorUid === guestUser.uid ||
+                    (Boolean(guestUser.firebaseUid) && msg.authorUid === guestUser.firebaseUid));
+                const isRadioAttachmentPlaying =
+                  msg.attachment?.type === 'radio' &&
+                  radioCurrentTrackId === msg.attachment.id &&
+                  radioIsPlaying;
                 return (
                   <div key={msg.id} className="flex items-start gap-2.5 min-w-0">
-                    <span className="w-6 h-6 rounded-full bg-ink/8 dark:bg-white/10 flex items-center justify-center overflow-hidden shrink-0 mt-0.5">
-                      <ChatAvatar photoUrl={msg.authorPhotoUrl} displayName={msg.authorName} />
+                    <span
+                      className={`w-6 h-6 rounded-full flex items-center justify-center overflow-hidden shrink-0 mt-0.5 ${
+                        isSystemMsg
+                          ? 'bg-amber-500/12 dark:bg-white/10'
+                          : 'bg-ink/8 dark:bg-white/10'
+                      }`}
+                    >
+                      {isSystemMsg ? (
+                        <SystemNewsIcon kind={msg.systemKind} className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChatAvatar photoUrl={msg.authorPhotoUrl} displayName={msg.authorName} />
+                      )}
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-1.5 flex-wrap text-xs leading-tight">
                         <span
                           className={`font-semibold truncate max-w-[180px] sm:max-w-[240px] ${
-                            msg.isAdmin
+                            isSystemMsg
+                              ? 'text-amber-700 dark:text-amber-300'
+                              : msg.isAdmin
                               ? 'text-amber-700 dark:text-amber-300'
                               : isOwn
                               ? 'text-pine dark:text-emerald-300'
@@ -1008,13 +1041,21 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                         >
                           {msg.authorName}
                         </span>
-                        {msg.isAdmin && (
-                          <Crown
-                            className="w-3 h-3 text-amber-500 dark:text-amber-300 shrink-0"
-                            aria-label="Автор"
-                          />
+                        {isSystemMsg ? (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-ink/8 dark:bg-white/10 text-ink-muted dark:text-parchment/80 font-medium whitespace-nowrap">
+                            Новина
+                          </span>
+                        ) : (
+                          <>
+                            {msg.isAdmin && (
+                              <Crown
+                                className="w-3 h-3 text-amber-500 dark:text-amber-300 shrink-0"
+                                aria-label="Автор"
+                              />
+                            )}
+                            <UserRankBadges badges={msg.authorBadges} size="xs" />
+                          </>
                         )}
-                        <UserRankBadges badges={msg.authorBadges} size="xs" />
                         <span className="text-[11px] text-ink-muted/75 dark:text-parchment/55 tabular-nums">
                           · {formatMessageTime(msg.createdAt)}
                         </span>
@@ -1031,16 +1072,41 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
                       </p>
 
                       {msg.attachment && (
-                        <button
-                          type="button"
-                          onClick={() => handleAttachmentClick(msg.attachment!)}
-                          className="mt-1 inline-flex items-center gap-1.5 text-xs text-pine dark:text-emerald-300 hover:underline underline-offset-2 cursor-pointer max-w-full"
-                        >
-                          <AttachmentBadgeIcon type={msg.attachment.type} />
-                          <span className="truncate">
-                            {getAttachmentTypeLabel(msg.attachment.type)}: {msg.attachment.title}
-                          </span>
-                        </button>
+                        msg.attachment.type === 'radio' ? (
+                          <button
+                            type="button"
+                            onClick={() => handleAttachmentClick(msg.attachment!)}
+                            className={`mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium transition-colors cursor-pointer max-w-full ${
+                              isRadioAttachmentPlaying
+                                ? 'bg-pine text-paper dark:bg-emerald-400/20 dark:text-emerald-200 border border-pine/25 dark:border-emerald-400/35'
+                                : 'bg-ink/[0.06] hover:bg-ink/[0.1] dark:bg-white/[0.08] dark:hover:bg-white/[0.14] text-pine-night dark:text-cream border border-ink/10 dark:border-white/10'
+                            }`}
+                          >
+                            {isRadioAttachmentPlaying ? (
+                              <Pause className="w-3.5 h-3.5 fill-current shrink-0" />
+                            ) : (
+                              <Play className="w-3.5 h-3.5 fill-current shrink-0 translate-x-[0.5px]" />
+                            )}
+                            <span className="shrink-0">
+                              {isRadioAttachmentPlaying ? 'Пауза' : 'Слухати'}
+                            </span>
+                            <span className="truncate opacity-85">
+                              · {msg.attachment.title}
+                            </span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => handleAttachmentClick(msg.attachment!)}
+                            className="mt-1 inline-flex items-center gap-1.5 text-xs text-pine dark:text-emerald-300 hover:underline underline-offset-2 cursor-pointer max-w-full"
+                          >
+                            <AttachmentBadgeIcon type={msg.attachment.type} />
+                            <span className="truncate">
+                              {getAttachmentTypeLabel(msg.attachment.type)}: {msg.attachment.title}
+                            </span>
+                            <ArrowUpRight className="w-3 h-3 shrink-0 opacity-75" />
+                          </button>
+                        )
                       )}
                     </div>
                   </div>
@@ -1051,7 +1117,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
 
           <form
             onSubmit={handleSend}
-            className="pt-2 border-t border-ink/10 dark:border-white/10 flex items-center gap-2"
+            className="pt-2 flex items-center gap-2"
           >
             <input
               type="text"
@@ -1088,7 +1154,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
         <div className="min-w-0 flex flex-col">
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-ink/10 dark:border-white/10">
             <h2 className="text-sm sm:text-[15px] font-semibold text-pine-night dark:text-cream tracking-tight whitespace-nowrap">
-              Топ-10 пісень
+              ТОП-10
             </h2>
 
             <div className="flex items-center gap-3 shrink-0">

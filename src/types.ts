@@ -1089,14 +1089,23 @@ export interface FeedbackRecord {
   readByUser?: boolean;
 }
 
-export type ChatAttachmentType = 'poem' | 'prose' | 'radio';
+export type ChatAttachmentType = 'poem' | 'prose' | 'radio' | 'product';
 
 export interface ChatMessageAttachment {
   type: ChatAttachmentType;
   id: string;
   title: string;
   subtitle?: string;
+  station?: RadioStationId;
 }
+
+export type ChatSystemNewsKind =
+  | 'new_song'
+  | 'new_poem'
+  | 'donation'
+  | 'new_product'
+  | 'user_like'
+  | 'user_comment';
 
 export const CHAT_REACTION_EMOJIS = ['❤️', '🔥', '✨', '👏', '🤔'] as const;
 export type ChatReactionEmoji = (typeof CHAT_REACTION_EMOJIS)[number];
@@ -1145,6 +1154,8 @@ export interface GlobalChatMessage {
   authorBadges?: UserTopBadges;
   authorDonorText?: string;
   isAdmin?: boolean;
+  isSystem?: boolean;
+  systemKind?: ChatSystemNewsKind;
   text: string;
   editedAt?: string;
   reactions?: Record<string, string[]>;

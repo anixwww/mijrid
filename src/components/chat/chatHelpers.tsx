@@ -1,6 +1,16 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { BookOpen, FileText, Radio, User } from 'lucide-react';
-import type { ChatAttachmentType, GlobalChatMessage } from '../../types.ts';
+import {
+  BookOpen,
+  FileText,
+  Heart,
+  MessageSquare,
+  Music,
+  Radio,
+  ShoppingBag,
+  Sparkles,
+  User,
+} from 'lucide-react';
+import type { ChatAttachmentType, ChatSystemNewsKind, GlobalChatMessage } from '../../types.ts';
 
 export const EDIT_WINDOW_MS = 5 * 60 * 1000;
 export const GROUP_WINDOW_MS = 5 * 60 * 1000;
@@ -83,7 +93,7 @@ export function formatMessageTime(isoStr: string): string {
 }
 
 export function isFramedAuthorMessage(msg: GlobalChatMessage): boolean {
-  if (msg.isAdmin) return false;
+  if (msg.isAdmin || msg.isSystem) return false;
   const donorRank = msg.authorBadges?.donorRank;
   const isTop3Donor = donorRank === 1 || donorRank === 2 || donorRank === 3;
   const isTop1Activity = msg.authorBadges?.activityRank === 1;
@@ -92,6 +102,8 @@ export function isFramedAuthorMessage(msg: GlobalChatMessage): boolean {
 
 export function canGroupMessages(prev: GlobalChatMessage | undefined, curr: GlobalChatMessage): boolean {
   if (!prev) return false;
+  if (prev.isSystem || curr.isSystem) return false;
+  if (prev.authorUid === 'system_news' || curr.authorUid === 'system_news') return false;
   if (prev.authorUid !== curr.authorUid) return false;
   if (getDateKey(prev.createdAt) !== getDateKey(curr.createdAt)) return false;
   if (curr.replyTo) return false;
@@ -170,11 +182,42 @@ export function renderHighlightedText(
 export function AttachmentBadgeIcon({ type }: { type: ChatAttachmentType }) {
   if (type === 'poem') return <BookOpen className="w-4 h-4 shrink-0 text-amber-300" />;
   if (type === 'prose') return <FileText className="w-4 h-4 shrink-0 text-sky-300" />;
+  if (type === 'product') return <ShoppingBag className="w-4 h-4 shrink-0 text-violet-300" />;
   return <Radio className="w-4 h-4 shrink-0 text-emerald-300" />;
 }
 
 export function getAttachmentTypeLabel(type: ChatAttachmentType): string {
   if (type === 'poem') return 'Вірш';
   if (type === 'prose') return 'Проза';
+  if (type === 'product') return 'Крамниця';
   return 'Радіо';
 }
+
+export function SystemNewsIcon({
+  kind,
+  className = 'w-4 h-4 shrink-0',
+}: {
+  kind?: ChatSystemNewsKind;
+  className?: string;
+}) {
+  if (kind === 'new_song') {
+    return <Music className={`${className} text-emerald-500 dark:text-emerald-300`} />;
+  }
+  if (kind === 'new_poem') {
+    return <BookOpen className={`${className} text-amber-600 dark:text-amber-300`} />;
+  }
+  if (kind === 'donation') {
+    return <Heart className={`${className} text-rose-500 dark:text-rose-300 fill-current`} />;
+  }
+  if (kind === 'new_product') {
+    return <ShoppingBag className={`${className} text-violet-500 dark:text-violet-300`} />;
+  }
+  if (kind === 'user_like') {
+    return <Heart className={`${className} text-rose-500 dark:text-rose-300`} />;
+  }
+  if (kind === 'user_comment') {
+    return <MessageSquare className={`${className} text-sky-500 dark:text-sky-300`} />;
+  }
+  return <Sparkles className={`${className} text-amber-500 dark:text-amber-300`} />;
+}
+

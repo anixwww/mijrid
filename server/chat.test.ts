@@ -3,15 +3,18 @@ import assert from 'node:assert';
 import { INITIAL_DATABASE, type GuestAccountRecord, type SiteDatabase } from './seedData.ts';
 import {
   appendChatMessage,
+  appendSystemNewsMessage,
   CHAT_EDIT_WINDOW_MS,
   clearAllChatMessages,
   createChatReport,
   editChatMessage,
   getChatMessagesPage,
   MAX_STORED_CHAT_MESSAGES,
+  resetChatRuntimeState,
   setChatSlowMode,
   setPinnedChatMessage,
   setUserChatMute,
+  SYSTEM_NEWS_AUTHOR_UID,
   toggleChatReaction,
 } from './chat.ts';
 
@@ -307,3 +310,90 @@ test('clearAllChatMessages removes all messages, clears pinned message and repor
   assert.strictEqual(db.chatMeta?.slowModeSeconds, 10);
   assert.strictEqual(db.chatReports?.length, 0);
 });
+
+test('appendSystemNewsMessage emits deduplicated news events and blocks mute/edit/report on system_news', () => {
+  const db = createTestDb();
+  resetChatRuntimeState(db);
+  db.products = [
+    {
+      id: 'prod-test-1',
+      type: 'ebook',
+      title: 'Збірка віршів',
+      subtitle: 'Видання',
+      priceUah: 350,
+      coverImage: '',
+      description: 'Друковане видання',
+      sampleExcerpt: 'Уривок',
+    },
+  ];
+
+  const reader = makeUser('user_news_reader', 'Ірина');
+  db.guestAccounts.push(reader);
+
+  const songNews = appendSystemNewsMessage(db, {
+    systemKind: 'new_song',
+    text: 'Додано нову пісню: Midnight Drift — Lunar Echo',
+    attachment: {
+      type: 'radio',
+      id: 'track-test-1',
+      title: 'Midnight Drift',
+      subtitle: 'Lunar Echo',
+      station: 'electronic',
+    },
+  });
+  assert.ok(songNews);
+  assert.strictEqual(songNews.isSystem, true);
+  assert.strictEqual(songNews.systemKind, 'new_song');
+  assert.strictEqual(songNews.authorUid, SYSTEM_NEWS_AUTHOR_UID);
+  assert.strictEqual(songNews.attachment?.type, 'radio');
+  assert.strictEqual(songNews.attachment?.station, 'electronic');
+
+  const likeFirst = appendSystemNewsMessage(db, {
+    systemKind: 'user_like',
+    text: 'Ірина вподобав(ла) вірш «Ніч над містом».',
+    attachment: { type: 'poem', id: 'poem-test-1', title: 'Ніч над містом' },
+    dedupeKey: 'like:poem:poem-test-1:user_news_reader',
+  });
+  const likeDuplicate = appendSystemNewsMessage(db, {
+    systemKind: 'user_like',
+    text: 'Ірина вподобав(ла) вірш «Ніч над містом».',
+    attachment: { type: 'poem', id: 'poem-test-1', title: 'Ніч над містом' },
+    dedupeKey: 'like:poem:poem-test-1:user_news_reader',
+  });
+  assert.ok(likeFirst);
+  assert.strictEqual(likeDuplicate, null);
+
+  const productChatMsg = appendChatMessage(db, reader, 'Гляньте на цю книгу!', undefined, {
+    attachment: { type: 'product', id: 'prod-test-1', title: 'Підроблена назва' },
+  });
+  assert.strictEqual(productChatMsg.ok, true);
+  if (productChatMsg.ok) {
+    assert.deepStrictEqual(productChatMsg.message.attachment, {
+      type: 'product',
+      id: 'prod-test-1',
+      title: 'Збірка віршів',
+      subtitle: '350 ₴ · Видання',
+    });
+  }
+
+  const editSys = editChatMessage(db, songNews.id, 'Спроба правки', {
+    uid: 'admin_1',
+    isAdmin: true,
+  });
+  assert.strictEqual(editSys.ok, false);
+
+  const reportSys = createChatReport(
+    db,
+    { messageId: songNews.id, reason: 'Спам' },
+    { uid: reader.uid, displayName: reader.displayName }
+  );
+  assert.strictEqual(reportSys.ok, false);
+
+  const muteSys = setUserChatMute(
+    db,
+    { targetUid: SYSTEM_NEWS_AUTHOR_UID, durationMinutes: 15 },
+    { uid: 'admin_1', displayName: 'Адмін' }
+  );
+  assert.strictEqual(muteSys.ok, false);
+});
+

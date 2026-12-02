@@ -5,9 +5,11 @@ import {
   CornerUpLeft,
   Flag,
   MoreHorizontal,
+  Pause,
   Pencil,
   Pin,
   PinOff,
+  Play,
   SmilePlus,
   Trash2,
   VolumeX,
@@ -19,7 +21,9 @@ import {
   type ChatMessageAttachment,
   type GlobalChatMessage,
 } from '../../types.ts';
+import { useRadioStore } from '../../store/useRadioStore.ts';
 import { doesMessageMentionUser } from '../../utils/chatMentions.ts';
+import { playOrToggleChatRadioAttachment } from '../../utils/chatPlayback.ts';
 import { UserRankBadges } from '../UserRankBadges.tsx';
 import {
   AttachmentBadgeIcon,
@@ -31,7 +35,54 @@ import {
   getAttachmentTypeLabel,
   getDateKey,
   renderHighlightedText,
+  SystemNewsIcon,
 } from './chatHelpers.tsx';
+
+function ChatRadioAttachmentCard({ attachment }: { attachment: ChatMessageAttachment }) {
+  const isCurrentTrack = useRadioStore((s) => s.radioCurrentTrackId === attachment.id);
+  const isPlaying = useRadioStore((s) => s.radioIsPlaying);
+  const isActivePlaying = isCurrentTrack && isPlaying;
+
+  return (
+    <button
+      type="button"
+      onClick={() => {
+        void playOrToggleChatRadioAttachment(attachment);
+      }}
+      className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl border transition-colors text-left cursor-pointer ${
+        isActivePlaying
+          ? 'bg-emerald-400/15 border-emerald-400/40 hover:bg-emerald-400/20'
+          : 'bg-white/[0.04] border-white/10 hover:border-white/25 hover:bg-white/[0.08]'
+      }`}
+    >
+      <div className="flex items-center gap-2.5 min-w-0">
+        <span
+          className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+            isActivePlaying
+              ? 'bg-emerald-400/25 text-emerald-200'
+              : 'bg-white/[0.06] text-emerald-300'
+          }`}
+        >
+          {isActivePlaying ? (
+            <Pause className="w-4 h-4 fill-current" />
+          ) : (
+            <Play className="w-4 h-4 fill-current translate-x-[0.5px]" />
+          )}
+        </span>
+        <div className="min-w-0">
+          <p className="text-[10px] uppercase tracking-wider text-parchment/75 truncate">
+            {getAttachmentTypeLabel(attachment.type)}
+            {attachment.subtitle ? ` · ${attachment.subtitle}` : ''}
+          </p>
+          <p className="text-xs font-medium text-paper truncate">{attachment.title}</p>
+        </div>
+      </div>
+      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-emerald-300 shrink-0 whitespace-nowrap">
+        <span>{isActivePlaying ? 'Пауза' : 'Слухати'}</span>
+      </span>
+    </button>
+  );
+}
 
 export interface ChatMessageRowData {
   messages: GlobalChatMessage[];
@@ -151,14 +202,18 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   const isGrouped = !isFirst && canGroupMessages(prevMsg, msg);
   const nextIsGrouped = nextMsg ? canGroupMessages(msg, nextMsg) : false;
 
-  const isOwn = Boolean(
-    guestUserUid &&
-      (msg.authorUid === guestUserUid ||
-        (guestUserFirebaseUid && msg.authorUid === guestUserFirebaseUid))
-  );
+  const isSystemMsg = Boolean(msg.isSystem || msg.authorUid === 'system_news');
+  const isOwn =
+    !isSystemMsg &&
+    Boolean(
+      guestUserUid &&
+        (msg.authorUid === guestUserUid ||
+          (guestUserFirebaseUid && msg.authorUid === guestUserFirebaseUid))
+    );
   const canDelete = isOwn || isAdmin;
   const createdMs = Date.parse(msg.createdAt);
   const canEdit =
+    !isSystemMsg &&
     isOwn &&
     (isAdmin || (Number.isFinite(createdMs) && Date.now() - createdMs <= EDIT_WINDOW_MS));
   const isConfirmingDelete = confirmDeleteId === msg.id;
@@ -168,19 +223,20 @@ export const ChatMessageItem = memo(function ChatMessageItem({
   const showMuteMenu = activeMuteMenuId === msg.id;
   const anyTrayOpen = showActionMenu || showReactionPicker || showMuteMenu || isConfirmingDelete;
 
-  const isAdminMsg = Boolean(msg.isAdmin);
-  const donorRank = !isAdminMsg ? msg.authorBadges?.donorRank : undefined;
+  const isAdminMsg = Boolean(msg.isAdmin) && !isSystemMsg;
+  const donorRank = !isAdminMsg && !isSystemMsg ? msg.authorBadges?.donorRank : undefined;
   const isTop3Donor = donorRank === 1 || donorRank === 2 || donorRank === 3;
-  const isTop1Activity = !isAdminMsg && msg.authorBadges?.activityRank === 1;
+  const isTop1Activity = !isAdminMsg && !isSystemMsg && msg.authorBadges?.activityRank === 1;
   const hasFramedCard = isTop3Donor || isTop1Activity;
   const hasDonorCustomText = Boolean(
     !isAdminMsg &&
+      !isSystemMsg &&
       !isGrouped &&
       isTop3Donor &&
       msg.authorDonorText &&
       msg.authorDonorText.trim()
   );
-  const mentionsMe = !isOwn && doesMessageMentionUser(msg.text, guestUserDisplayName);
+  const mentionsMe = !isOwn && !isSystemMsg && doesMessageMentionUser(msg.text, guestUserDisplayName);
   const currentActorUid = guestUserFirebaseUid || guestUserUid || '';
   const reactionEntries = msg.reactions
     ? Object.entries(msg.reactions).filter(([, list]) => Array.isArray(list) && list.length > 0)
@@ -232,7 +288,8 @@ export const ChatMessageItem = memo(function ChatMessageItem({
           ? 'bg-white/[0.045]'
           : '';
 
-  const hasSecondaryActions = canEdit || isAdmin || (isSignedIn && !isOwn) || canDelete;
+  const hasSecondaryActions =
+    canEdit || isAdmin || (isSignedIn && !isOwn && !isSystemMsg) || canDelete;
 
   const messageRowBody = (
     <div
@@ -241,7 +298,9 @@ export const ChatMessageItem = memo(function ChatMessageItem({
         hasFramedCard
           ? `px-3 py-2.5 ${innerSurfaceClass}`
           : `${isGrouped ? 'px-2.5 sm:px-3 py-1' : 'px-2.5 sm:px-3 pt-2 pb-1.5'} rounded-xl ${
-              isOwn && !isAdminMsg
+              isSystemMsg
+                ? 'bg-white/[0.025] hover:bg-white/[0.045]'
+                : isOwn && !isAdminMsg
                 ? 'bg-white/[0.03] hover:bg-white/[0.055]'
                 : 'hover:bg-white/[0.035]'
             }`
@@ -259,9 +318,15 @@ export const ChatMessageItem = memo(function ChatMessageItem({
         </div>
       ) : (
         <div
-          className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-night-elevated border border-white/10 flex items-center justify-center overflow-hidden shrink-0 mt-0.5 ${avatarRingClass}`}
+          className={`w-8 h-8 sm:w-9 sm:h-9 rounded-full border border-white/10 flex items-center justify-center overflow-hidden shrink-0 mt-0.5 ${
+            isSystemMsg ? 'bg-white/[0.06]' : 'bg-night-elevated'
+          } ${avatarRingClass}`}
         >
-          <ChatAvatar photoUrl={msg.authorPhotoUrl} displayName={msg.authorName} />
+          {isSystemMsg ? (
+            <SystemNewsIcon kind={msg.systemKind} className="w-4 h-4" />
+          ) : (
+            <ChatAvatar photoUrl={msg.authorPhotoUrl} displayName={msg.authorName} />
+          )}
         </div>
       )}
 
@@ -272,16 +337,24 @@ export const ChatMessageItem = memo(function ChatMessageItem({
             <div className="flex items-center gap-1.5 flex-wrap min-w-0">
               <span
                 className={`text-[13px] font-semibold truncate max-w-full ${
-                  isOwn ? 'text-paper' : 'text-cream'
+                  isSystemMsg ? 'text-amber-200' : isOwn ? 'text-paper' : 'text-cream'
                 }`}
               >
                 {msg.authorName}
               </span>
-              {!isAdminMsg && <UserRankBadges badges={msg.authorBadges} size="xs" />}
-              {isAdminMsg && (
-                <span className="text-[10px] px-1.5 py-0.5 rounded bg-silver text-night font-semibold whitespace-nowrap shrink-0">
-                  Адмін
+              {isSystemMsg ? (
+                <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-parchment font-medium whitespace-nowrap shrink-0">
+                  Новина
                 </span>
+              ) : (
+                <>
+                  {!isAdminMsg && <UserRankBadges badges={msg.authorBadges} size="xs" />}
+                  {isAdminMsg && (
+                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-silver text-night font-semibold whitespace-nowrap shrink-0">
+                      Адмін
+                    </span>
+                  )}
+                </>
               )}
               {isPinned && (
                 <span className="inline-flex items-center gap-0.5 text-[10px] text-amber-300 font-medium whitespace-nowrap shrink-0">
@@ -419,32 +492,35 @@ export const ChatMessageItem = memo(function ChatMessageItem({
           </p>
         )}
 
-        {msg.attachment && (
-          <button
-            type="button"
-            onClick={() => onOpenAttachment?.(msg.attachment!)}
-            className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/10 hover:border-white/25 hover:bg-white/[0.08] transition-colors text-left cursor-pointer"
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <span className="w-8 h-8 rounded-lg bg-white/[0.06] flex items-center justify-center shrink-0">
-                <AttachmentBadgeIcon type={msg.attachment.type} />
-              </span>
-              <div className="min-w-0">
-                <p className="text-[10px] uppercase tracking-wider text-parchment/75 truncate">
-                  {getAttachmentTypeLabel(msg.attachment.type)}
-                  {msg.attachment.subtitle ? ` · ${msg.attachment.subtitle}` : ''}
-                </p>
-                <p className="text-xs font-medium text-paper truncate">
-                  {msg.attachment.title}
-                </p>
+        {msg.attachment &&
+          (msg.attachment.type === 'radio' ? (
+            <ChatRadioAttachmentCard attachment={msg.attachment} />
+          ) : (
+            <button
+              type="button"
+              onClick={() => onOpenAttachment?.(msg.attachment!)}
+              className="w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-xl bg-white/[0.04] border border-white/10 hover:border-white/25 hover:bg-white/[0.08] transition-colors text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-8 h-8 rounded-lg bg-white/[0.06] flex items-center justify-center shrink-0">
+                  <AttachmentBadgeIcon type={msg.attachment.type} />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-[10px] uppercase tracking-wider text-parchment/75 truncate">
+                    {getAttachmentTypeLabel(msg.attachment.type)}
+                    {msg.attachment.subtitle ? ` · ${msg.attachment.subtitle}` : ''}
+                  </p>
+                  <p className="text-xs font-medium text-paper truncate">
+                    {msg.attachment.title}
+                  </p>
+                </div>
               </div>
-            </div>
-            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-silver shrink-0 whitespace-nowrap">
-              <span>{msg.attachment.type === 'radio' ? 'Слухати' : 'Відкрити'}</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </span>
-          </button>
-        )}
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-silver shrink-0 whitespace-nowrap">
+                <span>Відкрити</span>
+                <ArrowUpRight className="w-3.5 h-3.5" />
+              </span>
+            </button>
+          ))}
 
         {/* Reactions Row */}
         {reactionEntries.length > 0 && (
@@ -534,7 +610,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                     <span>{isPinned ? 'Відкріпити' : 'Закріпити'}</span>
                   </button>
                 )}
-                {isAdmin && !isOwn && !isAdminMsg && (
+                {isAdmin && !isOwn && !isAdminMsg && !isSystemMsg && (
                   <button
                     type="button"
                     onClick={() => onToggleMuteMenu(msg.id)}
@@ -544,7 +620,7 @@ export const ChatMessageItem = memo(function ChatMessageItem({
                     <span>Обмежити</span>
                   </button>
                 )}
-                {isSignedIn && !isOwn && (
+                {isSignedIn && !isOwn && !isSystemMsg && (
                   <button
                     type="button"
                     onClick={() => {

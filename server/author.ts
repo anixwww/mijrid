@@ -117,7 +117,11 @@ import {
   isAdminEmailAddress,
   resetLikesRuntimeCache,
 } from './auth.ts';
-import { disconnectBlockedUserSockets, resetChatRuntimeState } from './chat.ts';
+import {
+  appendSystemNewsMessage,
+  disconnectBlockedUserSockets,
+  resetChatRuntimeState,
+} from './chat.ts';
 import {
   decryptOrderPii,
   maskEmailAddress,
@@ -1061,6 +1065,13 @@ export function registerAuthorRoutes(app: express.Express): void {
 
     db.donations.unshift(record);
     saveDatabase(db, { flushAsync: true, slices: ['community'] });
+    const donorLabel = record.isAnonymous ? 'Добродій' : record.displayName || 'Добродій';
+    appendSystemNewsMessage(db, {
+      systemKind: 'donation',
+      dedupeKey: `donation:${record.id}`,
+      text: `${donorLabel} підтримав(ла) проєкт донатом на ${record.amountUah.toLocaleString('uk-UA')} ₴`,
+      createdAt: record.donatedAt,
+    });
     const adminToken = extractBearerToken(req);
     if (adminToken) {
       await syncDonationToFirestore(record, adminToken);
@@ -1866,6 +1877,7 @@ export function registerAuthorRoutes(app: express.Express): void {
     let publishedPoem = submission.publishedPoemId
       ? db.poems.find((p) => p.id === submission.publishedPoemId)
       : undefined;
+    const isNewlyPublishedPoem = !publishedPoem;
 
     const resolvedSubTracks =
       Array.isArray(submission.soundcloudTracks) && submission.soundcloudTracks.length > 0
@@ -1938,6 +1950,20 @@ export function registerAuthorRoutes(app: express.Express): void {
     submission.readByAuthorUser = false;
     submission.updatedAt = nowIso;
     saveDatabase(db, { slices: ['poems'] });
+
+    if (isNewlyPublishedPoem) {
+      appendSystemNewsMessage(db, {
+        systemKind: 'new_poem',
+        dedupeKey: `new_poem:${publishedPoem.id}`,
+        text: `Новий вірш у спільноті від ${publishedPoem.authorName || 'автора'}: «${publishedPoem.title}»`,
+        attachment: {
+          type: 'poem',
+          id: publishedPoem.id,
+          title: publishedPoem.title.slice(0, 160),
+          subtitle: (publishedPoem.cycle || 'Вірші читачів').slice(0, 100),
+        },
+      });
+    }
 
     const adminToken = extractBearerToken(req);
     if (adminToken) {
@@ -2837,6 +2863,36 @@ export function registerAuthorRoutes(app: express.Express): void {
 
     if (mutated) {
       saveDatabase(db, { slices: ['radio'] });
+      if (addedTracks.length === 1) {
+        const track = addedTracks[0];
+        const artistLabel = track.artist && track.artist !== 'SoundCloud' ? ` — ${track.artist}` : '';
+        appendSystemNewsMessage(db, {
+          systemKind: 'new_song',
+          dedupeKey: `new_song:${track.id}`,
+          text: `Нова пісня на радіо: «${track.title}»${artistLabel}`,
+          attachment: {
+            type: 'radio',
+            id: track.id,
+            title: track.title.slice(0, 160),
+            subtitle: (track.artist || 'Радіо').slice(0, 100),
+            station: track.station === 'electronic' ? 'electronic' : 'indie',
+          },
+        });
+      } else if (addedTracks.length > 1) {
+        const first = addedTracks[0];
+        appendSystemNewsMessage(db, {
+          systemKind: 'new_song',
+          dedupeKey: `new_song:${first.id}`,
+          text: `На радіо додано ${addedTracks.length} нових пісень (зокрема «${first.title}»)`,
+          attachment: {
+            type: 'radio',
+            id: first.id,
+            title: first.title.slice(0, 160),
+            subtitle: (first.artist || 'Радіо').slice(0, 100),
+            station: first.station === 'electronic' ? 'electronic' : 'indie',
+          },
+        });
+      }
     }
 
     res.status(mutated ? 201 : 200).json({
@@ -4689,6 +4745,17 @@ export function registerAuthorRoutes(app: express.Express): void {
 
     db.products.unshift(newProduct);
     saveDatabase(db, { slices: ['products'] });
+    appendSystemNewsMessage(db, {
+      systemKind: 'new_product',
+      dedupeKey: `new_product:${newProduct.id}`,
+      text: `Новинка у крамниці: «${newProduct.title}» (${newProduct.priceUah.toLocaleString('uk-UA')} ₴)`,
+      attachment: {
+        type: 'product',
+        id: newProduct.id,
+        title: newProduct.title.slice(0, 160),
+        subtitle: `${newProduct.priceUah} ₴ · ${newProduct.subtitle}`.slice(0, 100),
+      },
+    });
     res.status(201).json({ product: newProduct });
   });
 
@@ -4801,6 +4868,17 @@ export function registerAuthorRoutes(app: express.Express): void {
       }
 
       saveDatabase(db, { slices: ['poems'] });
+      appendSystemNewsMessage(db, {
+        systemKind: 'new_poem',
+        dedupeKey: `new_poem:${poem.id}`,
+        text: `Опубліковано новий вірш: «${poem.title}»`,
+        attachment: {
+          type: 'poem',
+          id: poem.id,
+          title: poem.title.slice(0, 160),
+          subtitle: (poem.cycle || String(poem.year || 'Поезія')).slice(0, 100),
+        },
+      });
       res.status(201).json({ item: poem });
       return;
     }

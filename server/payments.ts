@@ -71,6 +71,7 @@ import {
 } from './sqliteStore.ts';
 import { sendOrderReceiptEmailIfNeeded } from './mailer.ts';
 import { verifyTelegramSubscriberForRequest } from '../src/api/telegramBot.ts';
+import { appendSystemNewsMessage } from './chat.ts';
 
 const DEV_VAULT_KEY_FILE = path.join(DATA_DIR, '.dev-vault-key');
 const ORDER_CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -2074,6 +2075,14 @@ function reconcileMonobankJarLocked(
         currentFloor = Math.min(snap.amountKopecks, effectiveFloor + creditKopecks);
         creditedDonationsCount += 1;
 
+        const chatDonorLabel = record.isAnonymous ? 'Добродій' : record.displayName || 'Добродій';
+        appendSystemNewsMessage(db, {
+          systemKind: 'donation',
+          dedupeKey: `donation:${record.id}`,
+          text: `${chatDonorLabel} підтримав(ла) проєкт донатом на ${record.amountUah.toLocaleString('uk-UA')} ₴`,
+          createdAt: record.donatedAt,
+        });
+
         const adminToken = getCachedAdminToken()?.token;
         if (adminToken) {
           void syncDonationToFirestore(record, adminToken);
@@ -2425,6 +2434,14 @@ function processPersonalStatementItemsLocked(
       currentFloor = Math.min(snap.amountKopecks, currentFloor + tx.amount);
       creditedDonationsCount += 1;
       communityUpdated = true;
+
+      const chatDonorLabel = record.isAnonymous ? 'Добродій' : record.displayName || 'Добродій';
+      appendSystemNewsMessage(db, {
+        systemKind: 'donation',
+        dedupeKey: `donation:${record.id}`,
+        text: `${chatDonorLabel} підтримав(ла) проєкт донатом на ${record.amountUah.toLocaleString('uk-UA')} ₴`,
+        createdAt: record.donatedAt,
+      });
 
       const adminToken = getCachedAdminToken()?.token;
       if (adminToken) {
@@ -2996,6 +3013,14 @@ export function registerPaymentRoutes(app: express.Express): void {
 
         db.donations.unshift(record);
         saveDatabase(db, { flushDelayMs: 0, slices: ['meta', 'community'] });
+
+        const chatDonorLabel = record.isAnonymous ? 'Добродій' : record.displayName || 'Добродій';
+        appendSystemNewsMessage(db, {
+          systemKind: 'donation',
+          dedupeKey: `donation:${record.id}`,
+          text: `${chatDonorLabel} підтримав(ла) проєкт донатом на ${record.amountUah.toLocaleString('uk-UA')} ₴`,
+          createdAt: record.donatedAt,
+        });
 
         if (syncToken) {
           void syncDonationToFirestore(record, syncToken);

@@ -6,7 +6,6 @@ import {
   History,
   LogIn,
   MessagesSquare,
-  Paperclip,
   Pin,
   Search,
   Send,
@@ -27,6 +26,7 @@ import type {
 } from '../types.ts';
 import { useCatalogStore } from '../store/useCatalogStore.ts';
 import { useAllRadioTracks } from '../utils/radioSelectors.ts';
+import { refreshCatalogForNewsMessageIfNeeded } from '../utils/chatPlayback.ts';
 import { triggerHapticFeedback, triggerLikeHapticFeedback } from '../utils/haptics.ts';
 import {
   clearAllChatMessagesInFirestore,
@@ -49,7 +49,6 @@ import {
 import { ChatMessageRow, type ChatMessageRowData } from './chat/ChatMessageItem.tsx';
 import { ChatSearchBar } from './chat/ChatSearchBar.tsx';
 import { ChatModerationPanel } from './chat/ChatModerationPanel.tsx';
-import { ChatAttachmentPicker } from './chat/ChatAttachmentPicker.tsx';
 
 interface GlobalChatModalProps {
   isOpen: boolean;
@@ -112,10 +111,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
   const [infoNotice, setInfoNotice] = useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [replyingTo, setReplyingTo] = useState<GlobalChatMessage | null>(null);
-  const [selectedAttachment, setSelectedAttachment] = useState<ChatMessageAttachment | null>(null);
-  const [attachmentPickerOpen, setAttachmentPickerOpen] = useState(false);
-  const [attachmentTab, setAttachmentTab] = useState<ChatAttachmentType>('poem');
-  const [attachmentSearch, setAttachmentSearch] = useState('');
 
   const [activeActionMenuId, setActiveActionMenuId] = useState<string | null>(null);
   const [activeReactionPickerId, setActiveReactionPickerId] = useState<string | null>(null);
@@ -242,7 +237,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     ) => {
       const metaMap = authorMetaByUidRef.current;
       for (const msg of incomingList) {
-        if (!msg.authorUid) continue;
+        if (!msg.authorUid || msg.isSystem || msg.authorUid === 'system_news') continue;
         const prevMeta = metaMap[msg.authorUid] || {};
         if (msg.authorBadges || msg.authorDonorText || msg.authorPhotoUrl) {
           metaMap[msg.authorUid] = {
@@ -254,6 +249,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       }
 
       const enrichWithMeta = (msg: GlobalChatMessage): GlobalChatMessage => {
+        if (msg.isSystem || msg.authorUid === 'system_news') return msg;
         const meta = metaMap[msg.authorUid];
         if (!meta) return msg;
         const resolvedBadges = msg.authorBadges || meta.badges;
@@ -438,7 +434,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       setActiveReactionPickerId(null);
       setActiveMuteMenuId(null);
       setEditingMessageId(null);
-      setAttachmentPickerOpen(false);
       setSearchOpen(false);
       setSearchQuery('');
       setModerationPanelOpen(false);
@@ -754,6 +749,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
               return next;
             });
 
+            refreshCatalogForNewsMessageIfNeeded(incoming);
             mergeIncomingMessagesRef.current([incoming], 'merge');
             setError(null);
             if (shouldAutoScrollRef.current) {
@@ -890,10 +886,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
         setActiveMuteMenuId(null);
         return;
       }
-      if (attachmentPickerOpen) {
-        setAttachmentPickerOpen(false);
-        return;
-      }
       if (searchOpen) {
         setSearchOpen(false);
         setSearchQuery('');
@@ -919,7 +911,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     activeActionMenuId,
     activeReactionPickerId,
     activeMuteMenuId,
-    attachmentPickerOpen,
     searchOpen,
     moderationPanelOpen,
     replyingTo,
@@ -1189,6 +1180,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const m = messages[i];
       if (!m.authorUid || !m.authorName) continue;
+      if (m.isSystem || m.authorUid === 'system_news') continue;
       if (m.authorUid === myUid || (myFbUid && m.authorUid === myFbUid)) continue;
       const key = m.authorName.trim().toLowerCase();
       if (seen.has(key)) continue;
@@ -1210,41 +1202,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     inputRef.current?.focus();
   }, []);
 
-  // Attachment picker filtered options
-  const attachmentOptions = useMemo(() => {
-    const q = attachmentSearch.trim().toLowerCase();
-    if (attachmentTab === 'poem') {
-      return (catalog?.poems ?? [])
-        .filter((p) => !q || p.title.toLowerCase().includes(q) || (p.cycle || '').toLowerCase().includes(q))
-        .slice(0, 20)
-        .map((p) => ({
-          type: 'poem' as const,
-          id: p.id,
-          title: p.title,
-          subtitle: p.cycle || (p.year ? String(p.year) : 'Поезія'),
-        }));
-    }
-    if (attachmentTab === 'prose') {
-      return (catalog?.prose ?? [])
-        .filter((w) => !q || w.title.toLowerCase().includes(q) || (w.genre || '').toLowerCase().includes(q))
-        .slice(0, 20)
-        .map((w) => ({
-          type: 'prose' as const,
-          id: w.id,
-          title: w.title,
-          subtitle: w.genre || 'Проза',
-        }));
-    }
-    return allRadioTracks
-      .filter((t) => !q || t.title.toLowerCase().includes(q) || t.artist.toLowerCase().includes(q))
-      .slice(0, 20)
-      .map((t) => ({
-        type: 'radio' as const,
-        id: t.id,
-        title: t.title,
-        subtitle: t.artist || 'Радіо',
-      }));
-  }, [allRadioTracks, attachmentSearch, attachmentTab, catalog?.poems, catalog?.prose]);
+
 
   const emitTypingState = useCallback((isTyping: boolean) => {
     const socket = wsRef.current;
@@ -1823,13 +1781,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       return;
     }
 
-    let cleanText = draft.trim();
-    if (!cleanText && selectedAttachment) {
-      cleanText =
-        selectedAttachment.type === 'radio'
-          ? 'Ділюся треком 🎧'
-          : 'Ділюся твором ✨';
-    }
+    const cleanText = draft.trim();
     if (!cleanText) return;
 
     emitTypingState(false);
@@ -1845,7 +1797,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
 
     const replyTarget = replyingTo;
     const replyToId = replyTarget?.id;
-    const attachmentToSend = selectedAttachment ?? undefined;
     const messageId = generateChatMessageId();
     pendingIdsRef.current.add(messageId);
 
@@ -1858,7 +1809,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
       ...(liveBadges || guestUser.badges ? { authorBadges: liveBadges || guestUser.badges } : {}),
       ...(savedDonorText ? { authorDonorText: savedDonorText } : {}),
       text: cleanText,
-      ...(attachmentToSend ? { attachment: attachmentToSend } : {}),
       ...(replyTarget
         ? {
             replyTo: {
@@ -1879,8 +1829,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
     });
     setDraft('');
     setReplyingTo(null);
-    setSelectedAttachment(null);
-    setAttachmentPickerOpen(false);
     if ((chatMeta.slowModeSeconds || 0) > 0 && !isAdmin) {
       setSlowModeCooldownSec(chatMeta.slowModeSeconds || 0);
     }
@@ -1919,7 +1867,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                 text: cleanText,
                 clientMessageId: messageId,
                 ...(replyToId ? { replyToId } : {}),
-                ...(attachmentToSend ? { attachment: attachmentToSend } : {}),
                 skipFirestoreSync: true,
                 token,
               })
@@ -1929,7 +1876,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
               id: messageId,
               cleanText,
               replyToId,
-              attachment: attachmentToSend,
               clientMessageId: messageId,
               token,
               skipFirestoreSync: true,
@@ -1963,7 +1909,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
             id: messageId,
             cleanText,
             replyToId,
-            attachment: attachmentToSend,
             clientMessageId: messageId,
             token,
           });
@@ -1977,7 +1922,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
             text: cleanText,
             clientMessageId: messageId,
             ...(replyToId ? { replyToId } : {}),
-            ...(attachmentToSend ? { attachment: attachmentToSend } : {}),
             token,
           })
         );
@@ -1986,7 +1930,6 @@ export const GlobalChatModal = memo(function GlobalChatModal({
           id: messageId,
           cleanText,
           replyToId,
-          attachment: attachmentToSend,
           clientMessageId: messageId,
           token,
         });
@@ -2229,9 +2172,11 @@ export const GlobalChatModal = memo(function GlobalChatModal({
           />
         )}
 
-        {/* Pinned Message Banner */}
+
+
+        {/* Pinned Message Banner at top of chat window */}
         {chatMeta.pinnedMessage && (
-          <div className="px-4 sm:px-5 py-2 bg-night-elevated/70 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+          <div className="px-4 sm:px-5 py-2.5 bg-night-elevated/85 border-b border-white/10 flex items-center justify-between gap-2 shrink-0 shadow-sm">
             <button
               type="button"
               onClick={() => {
@@ -2242,15 +2187,17 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                   setPinnedExpanded((p) => !p);
                 }
               }}
-              className="flex items-start gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+              className="flex items-start gap-2.5 min-w-0 flex-1 text-left cursor-pointer group/pin"
             >
-              <Pin className="w-3.5 h-3.5 text-amber-300 shrink-0 mt-0.5" />
+              <span className="w-7 h-7 rounded-lg bg-amber-400/15 text-amber-300 flex items-center justify-center shrink-0 mt-0.5">
+                <Pin className="w-3.5 h-3.5 rotate-45" />
+              </span>
               <div className="min-w-0 flex-1">
                 <p className="text-[11px] font-semibold text-amber-300 truncate">
-                  Закріплено · {chatMeta.pinnedMessage.authorName}
+                  Закріплене повідомлення · {chatMeta.pinnedMessage.authorName}
                 </p>
                 <p
-                  className={`text-xs text-cream/90 ${
+                  className={`text-xs text-cream/95 ${
                     pinnedExpanded ? 'whitespace-pre-wrap break-words' : 'truncate'
                   }`}
                 >
@@ -2313,7 +2260,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
               rowProps={chatRowProps}
               overscanCount={6}
               onScroll={handleScroll}
-              className="h-full w-full overflow-x-hidden px-1.5 sm:px-3 pt-2 sm:pt-3"
+              className="h-full w-full overflow-x-hidden px-1.5 sm:px-3 pt-2 sm:pt-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             />
           )}
 
@@ -2411,23 +2358,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                   </div>
                 )}
 
-                {/* Attachment Picker Popup */}
-                {attachmentPickerOpen && (
-                  <ChatAttachmentPicker
-                    attachmentTab={attachmentTab}
-                    onChangeTab={setAttachmentTab}
-                    attachmentSearch={attachmentSearch}
-                    onChangeSearch={setAttachmentSearch}
-                    attachmentOptions={attachmentOptions}
-                    onSelectAttachment={(item) => {
-                      setSelectedAttachment(item);
-                      setAttachmentPickerOpen(false);
-                      setAttachmentSearch('');
-                      inputRef.current?.focus();
-                    }}
-                    onClose={() => setAttachmentPickerOpen(false)}
-                  />
-                )}
+
 
                 {replyingTo && (
                   <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-night-deep border border-white/10">
@@ -2449,46 +2380,10 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                   </div>
                 )}
 
-                {selectedAttachment && (
-                  <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-night-deep border border-white/10">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <AttachmentBadgeIcon type={selectedAttachment.type} />
-                      <div className="min-w-0">
-                        <p className="text-[10px] uppercase tracking-wider text-parchment/75 truncate">
-                          {getAttachmentTypeLabel(selectedAttachment.type)}
-                        </p>
-                        <p className="text-xs font-medium text-paper truncate">
-                          {selectedAttachment.title}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setSelectedAttachment(null)}
-                      aria-label="Прибрати вкладення"
-                      className="w-8 h-8 rounded-lg text-parchment hover:text-white hover:bg-white/10 flex items-center justify-center cursor-pointer shrink-0 transition-colors"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                )}
+
 
                 {/* Unified Input Dock */}
                 <div className="flex items-end gap-1.5 p-1.5 rounded-2xl bg-night-deep border border-white/10 focus-within:border-white/25 transition-colors">
-                  <button
-                    type="button"
-                    onClick={() => setAttachmentPickerOpen((p) => !p)}
-                    title="Прикріпити твір або трек"
-                    aria-label="Прикріпити твір або трек"
-                    aria-expanded={attachmentPickerOpen}
-                    className={`inline-flex items-center justify-center w-10 h-10 rounded-xl transition-colors shrink-0 cursor-pointer ${
-                      attachmentPickerOpen || selectedAttachment
-                        ? 'bg-white/15 text-paper'
-                        : 'text-parchment hover:text-paper hover:bg-white/[0.07]'
-                    }`}
-                  >
-                    <Paperclip className="w-[18px] h-[18px]" />
-                  </button>
                   <textarea
                     ref={inputRef}
                     value={draft}
@@ -2522,9 +2417,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                     placeholder={
                       replyingTo
                         ? `Відповісти ${replyingTo.authorName}...`
-                        : selectedAttachment
-                          ? 'Додайте коментар до вкладення...'
-                          : 'Напишіть повідомлення (або @імʼя)...'
+                        : 'Напишіть повідомлення (або @імʼя)...'
                     }
                     rows={1}
                     className="flex-1 min-w-0 max-h-32 px-2 py-2.5 text-sm text-paper placeholder:text-ink-subtle bg-transparent focus:outline-none resize-none leading-snug"
@@ -2532,7 +2425,7 @@ export const GlobalChatModal = memo(function GlobalChatModal({
                   <button
                     type="submit"
                     disabled={
-                      (!draft.trim() && !selectedAttachment) ||
+                      !draft.trim() ||
                       (slowModeCooldownSec > 0 && !isAdmin)
                     }
                     aria-label="Надіслати повідомлення"
