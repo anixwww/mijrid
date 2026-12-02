@@ -83,6 +83,11 @@ export function consumePendingRadioActions(): PendingRadioAction[] {
   return drained;
 }
 
+export function restorePendingRadioActions(actions: PendingRadioAction[]): void {
+  if (actions.length === 0) return;
+  pendingRadioActionsQueue = [...actions, ...pendingRadioActionsQueue];
+}
+
 interface RadioState {
   radioEngineRequested: boolean;
   firestoreRadioTracks: RadioTrack[] | null;
@@ -317,3 +322,11 @@ export const useRadioStore = create<RadioState>((set) => ({
     })),
   setHandlers: (handlers) => set({ handlers }),
 }));
+
+const defaultRadioHandlers: RadioHandlers = useRadioStore.getState().handlers;
+
+export function resetRadioHandlersToDefault(): void {
+  useRadioStore.setState((state) =>
+    state.handlers === defaultRadioHandlers ? state : { handlers: defaultRadioHandlers }
+  );
+}

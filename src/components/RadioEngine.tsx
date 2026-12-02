@@ -1,10 +1,13 @@
 import { X } from 'lucide-react';
-import { memo, useCallback, useEffect, useRef } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { useAuthStore } from '../store/useAuthStore.ts';
 import { useCatalogStore } from '../store/useCatalogStore.ts';
 import {
   consumePendingRadioActions,
+  resetRadioHandlersToDefault,
+  restorePendingRadioActions,
   useRadioStore,
+  type PendingRadioAction,
   type RadioPlaybackScope,
 } from '../store/useRadioStore.ts';
 import { useUiStore } from '../store/useUiStore.ts';
@@ -157,6 +160,12 @@ export const RadioEngine = memo(function RadioEngine({
   const playBounceRetryRef = useRef(0);
   const consecutiveErrorsRef = useRef(0);
   const pendingRetryTimerRef = useRef<number | null>(null);
+  const loadInProgressTimerRef = useRef<number | null>(null);
+  const activeLoadSeqRef = useRef(0);
+  const loadStallRetryCountRef = useRef(0);
+  const loadStallRetryInProgressRef = useRef(false);
+  const radioIframeInitialUrlRef = useRef<string | null>(null);
+  const loadTrackIntoWidgetRef = useRef<(embedTargetUrl: string, autoPlay: boolean) => void>(() => {});
   const volumeVerifyTimersRef = useRef<number[]>([]);
   const radioFinishingTransitionUntilRef = useRef(0);
   const radioFinishHandledUntilRef = useRef(0);
@@ -168,6 +177,7 @@ export const RadioEngine = memo(function RadioEngine({
   const playSessionSeqRef = useRef(1);
   const lastReportedPlaySessionRef = useRef(0);
   const adminPlaysHydratedRef = useRef(false);
+  const [radioLoadAttemptSeq, setRadioLoadAttemptSeq] = useState(0);
 
   const reportRadioTrackPlay = useCallback(
     async (trackId: string) => {
@@ -236,6 +246,13 @@ export const RadioEngine = memo(function RadioEngine({
     if (pendingRetryTimerRef.current !== null) {
       window.clearTimeout(pendingRetryTimerRef.current);
       pendingRetryTimerRef.current = null;
+    }
+  }, []);
+
+  const clearLoadInProgressTimer = useCallback(() => {
+    if (loadInProgressTimerRef.current !== null) {
+      window.clearTimeout(loadInProgressTimerRef.current);
+      loadInProgressTimerRef.current = null;
     }
   }, []);
 
@@ -369,6 +386,7 @@ export const RadioEngine = memo(function RadioEngine({
       clearPendingRetryTimer();
       playSessionSeqRef.current += 1;
       radioLoadedUrlRef.current = targetUrl;
+      radioIframeInitialUrlRef.current = targetUrl;
       radioPendingAutoPlayRef.current = autoPlay;
       playBounceRetryRef.current = 0;
       if (autoPlay) {
@@ -376,6 +394,7 @@ export const RadioEngine = memo(function RadioEngine({
         lastPlayAttemptAtRef.current = Date.now();
         playConfirmedProgressRef.current = false;
         setRadioIsLoadingTrack(true);
+        setRadioLoadAttemptSeq((s) => s + 1);
       }
       if (radioBootstrapInFlightRef.current) return;
       radioBootstrapInFlightRef.current = true;
@@ -385,6 +404,7 @@ export const RadioEngine = memo(function RadioEngine({
           const latestTarget = radioLoadedUrlRef.current || targetUrl;
           const latestSrc = getSoundCloudPlayerSrc(latestTarget, radioPendingAutoPlayRef.current);
           if (latestSrc) {
+            radioIframeInitialUrlRef.current = latestTarget;
             setRadioBootstrapSrc(latestSrc);
           }
         })
@@ -402,6 +422,12 @@ export const RadioEngine = memo(function RadioEngine({
     (embedTargetUrl: string, autoPlay: boolean) => {
       clearPendingRetryTimer();
       playSessionSeqRef.current += 1;
+      const isStallRetry = loadStallRetryInProgressRef.current;
+      loadStallRetryInProgressRef.current = false;
+      if (!isStallRetry) {
+        loadStallRetryCountRef.current = 0;
+      }
+
       const widget = radioWidgetRef.current;
       if (!widget || !radioWidgetReadyRef.current) {
         radioLoadedUrlRef.current = embedTargetUrl;
@@ -412,14 +438,20 @@ export const RadioEngine = memo(function RadioEngine({
           lastPlayAttemptAtRef.current = Date.now();
           playConfirmedProgressRef.current = false;
           setRadioIsLoadingTrack(true);
+          setRadioLoadAttemptSeq((s) => s + 1);
         } else {
+          setRadioIsPlaying(false);
           setRadioIsLoadingTrack(false);
         }
         return;
       }
+
+      clearLoadInProgressTimer();
+      const loadSeq = ++activeLoadSeqRef.current;
       radioLoadInProgressRef.current = true;
       radioWidgetReadyRef.current = false;
       radioLoadedUrlRef.current = embedTargetUrl;
+      radioIframeInitialUrlRef.current = embedTargetUrl;
       radioPendingAutoPlayRef.current = autoPlay;
       playBounceRetryRef.current = 0;
       radioLastPositionRef.current = 0;
@@ -429,6 +461,7 @@ export const RadioEngine = memo(function RadioEngine({
         lastPlayAttemptAtRef.current = Date.now();
         playConfirmedProgressRef.current = false;
         setRadioIsLoadingTrack(true);
+        setRadioLoadAttemptSeq((s) => s + 1);
       } else {
         setRadioIsPlaying(false);
         setRadioIsLoadingTrack(false);
@@ -436,6 +469,31 @@ export const RadioEngine = memo(function RadioEngine({
       setRadioPositionMs(0);
       setRadioDurationMs(0);
       setRadioPlayerError(null);
+
+      const stallTimer = window.setTimeout(() => {
+        if (loadInProgressTimerRef.current === stallTimer) {
+          loadInProgressTimerRef.current = null;
+        }
+        if (activeLoadSeqRef.current !== loadSeq) return;
+        if (radioWidgetRef.current !== widget) {
+          radioLoadInProgressRef.current = false;
+          return;
+        }
+        if (!radioLoadInProgressRef.current) return;
+        radioLoadInProgressRef.current = false;
+        radioWidgetReadyRef.current = true;
+
+        const latestUrl = radioLoadedUrlRef.current;
+        if (latestUrl && loadStallRetryCountRef.current < 1) {
+          loadStallRetryCountRef.current += 1;
+          loadStallRetryInProgressRef.current = true;
+          const shouldAutoPlay =
+            radioPendingAutoPlayRef.current && !userInitiatedPauseRef.current;
+          loadTrackIntoWidgetRef.current(latestUrl, shouldAutoPlay);
+        }
+      }, 8000);
+      loadInProgressTimerRef.current = stallTimer;
+
       widget.load(embedTargetUrl, {
         auto_play: autoPlay,
         hide_related: true,
@@ -449,9 +507,24 @@ export const RadioEngine = memo(function RadioEngine({
         sharing: false,
         download: false,
         callback: () => {
-          if (radioWidgetRef.current !== widget || radioLoadedUrlRef.current !== embedTargetUrl) {
+          if (activeLoadSeqRef.current !== loadSeq) return;
+          clearLoadInProgressTimer();
+          if (radioWidgetRef.current !== widget) {
+            radioLoadInProgressRef.current = false;
             return;
           }
+          if (radioLoadedUrlRef.current !== embedTargetUrl) {
+            radioLoadInProgressRef.current = false;
+            radioWidgetReadyRef.current = true;
+            const latestUrl = radioLoadedUrlRef.current;
+            if (latestUrl) {
+              const shouldAutoPlay =
+                radioPendingAutoPlayRef.current && !userInitiatedPauseRef.current;
+              loadTrackIntoWidgetRef.current(latestUrl, shouldAutoPlay);
+            }
+            return;
+          }
+          loadStallRetryCountRef.current = 0;
           radioLoadInProgressRef.current = false;
           radioWidgetReadyRef.current = true;
           applyWidgetVolume(widget);
@@ -465,7 +538,7 @@ export const RadioEngine = memo(function RadioEngine({
           if (activeId) {
             void hydrateTrackWaveform(activeId, widget);
           }
-          if ((autoPlay || radioPendingAutoPlayRef.current) && !userInitiatedPauseRef.current) {
+          if (radioPendingAutoPlayRef.current && !userInitiatedPauseRef.current) {
             lastPlayAttemptAtRef.current = Date.now();
             playConfirmedProgressRef.current = false;
             setRadioIsLoadingTrack(true);
@@ -489,6 +562,8 @@ export const RadioEngine = memo(function RadioEngine({
       });
     },
     [
+      applyWidgetVolume,
+      clearLoadInProgressTimer,
       clearPendingRetryTimer,
       hydrateTrackWaveform,
       setRadioDurationMs,
@@ -498,10 +573,11 @@ export const RadioEngine = memo(function RadioEngine({
       setRadioPositionMs,
     ]
   );
+  loadTrackIntoWidgetRef.current = loadTrackIntoWidget;
 
-  const handleRadioSelectTrack = useCallback(
-    (trackId: string, autoPlay = true, scope?: RadioPlaybackScope) => {
-      if (!isGuestAuthenticated) return;
+  const runRadioSelectTrack = useCallback(
+    (trackId: string, autoPlay = true, scope?: RadioPlaybackScope): boolean => {
+      if (!isGuestAuthenticated) return false;
       if (autoPlay) unlockPwaAudioSession();
       if (scope) {
         setRadioPlaybackScope(scope);
@@ -512,7 +588,7 @@ export const RadioEngine = memo(function RadioEngine({
         allRadioTracksRef.current.find((t) => t.id === trackId) ??
         stationAllTracksRef.current.find((t) => t.id === trackId) ??
         radioTracksRef.current.find((t) => t.id === trackId);
-      if (!target) return;
+      if (!target) return false;
 
       if (autoPlay) {
         userInitiatedPauseRef.current = false;
@@ -533,16 +609,18 @@ export const RadioEngine = memo(function RadioEngine({
             radioPendingAutoPlayRef.current = true;
             lastPlayAttemptAtRef.current = Date.now();
             setRadioIsLoadingTrack(true);
+            setRadioLoadAttemptSeq((s) => s + 1);
             radioWidgetRef.current.play();
           }
-          return;
+          return true;
         }
         if (!radioBootstrapSrcRef.current) {
           bootstrapRadioIframe(targetUrl, autoPlay);
-          return;
+          return true;
         }
         loadTrackIntoWidget(targetUrl, autoPlay);
       }
+      return true;
     },
     [
       isGuestAuthenticated,
@@ -557,15 +635,22 @@ export const RadioEngine = memo(function RadioEngine({
     ]
   );
 
-  const advanceQueueTrack = useCallback(
-    (direction: 1 | -1, resetErrorCounter = false) => {
-      if (!isGuestAuthenticated) return;
+  const handleRadioSelectTrack = useCallback(
+    (trackId: string, autoPlay = true, scope?: RadioPlaybackScope) => {
+      void runRadioSelectTrack(trackId, autoPlay, scope);
+    },
+    [runRadioSelectTrack]
+  );
+
+  const runAdvanceQueueTrack = useCallback(
+    (direction: 1 | -1, resetErrorCounter = false): boolean => {
+      if (!isGuestAuthenticated) return false;
       const list = getActiveQueueList();
       if (list.length === 0) {
         radioPendingAutoPlayRef.current = false;
         setRadioIsPlaying(false);
         setRadioIsLoadingTrack(false);
-        return;
+        return false;
       }
       if (resetErrorCounter) {
         consecutiveErrorsRef.current = 0;
@@ -584,6 +669,7 @@ export const RadioEngine = memo(function RadioEngine({
           lastPlayAttemptAtRef.current = Date.now();
           playConfirmedProgressRef.current = false;
           setRadioIsLoadingTrack(true);
+          setRadioLoadAttemptSeq((s) => s + 1);
           const w = radioWidgetRef.current;
           w.seekTo(0);
           window.setTimeout(() => {
@@ -601,7 +687,7 @@ export const RadioEngine = memo(function RadioEngine({
             }
           }
         }
-        return;
+        return true;
       }
 
       const curIdx = list.findIndex((t) => t.id === radioCurrentTrackIdRef.current);
@@ -619,10 +705,11 @@ export const RadioEngine = memo(function RadioEngine({
       if (targetUrl) {
         if (!radioBootstrapSrcRef.current) {
           bootstrapRadioIframe(targetUrl, true);
-          return;
+          return true;
         }
         loadTrackIntoWidget(targetUrl, true);
       }
+      return true;
     },
     [
       isGuestAuthenticated,
@@ -640,15 +727,15 @@ export const RadioEngine = memo(function RadioEngine({
 
   const handleRadioNextTrack = useCallback(() => {
     unlockPwaAudioSession();
-    advanceQueueTrack(1, true);
-  }, [advanceQueueTrack]);
+    void runAdvanceQueueTrack(1, true);
+  }, [runAdvanceQueueTrack]);
 
   const handleRadioAutoAdvance = useCallback(() => {
-    advanceQueueTrack(1, false);
-  }, [advanceQueueTrack]);
+    void runAdvanceQueueTrack(1, false);
+  }, [runAdvanceQueueTrack]);
 
-  const handleRadioPrevTrack = useCallback(() => {
-    if (!isGuestAuthenticated) return;
+  const runRadioPrevTrack = useCallback((): boolean => {
+    if (!isGuestAuthenticated) return false;
     unlockPwaAudioSession();
     // If more than 4 seconds into the track, restart it before jumping back
     if (radioLastPositionRef.current > 4000 && radioWidgetRef.current && radioWidgetReadyRef.current) {
@@ -659,14 +746,19 @@ export const RadioEngine = memo(function RadioEngine({
       if (!radioIsPlayingRef.current) {
         userInitiatedPauseRef.current = false;
         radioPendingAutoPlayRef.current = true;
+        setRadioLoadAttemptSeq((s) => s + 1);
         radioWidgetRef.current.play();
       }
-      return;
+      return true;
     }
-    advanceQueueTrack(-1, true);
-  }, [isGuestAuthenticated, advanceQueueTrack, setRadioPositionMs]);
+    return runAdvanceQueueTrack(-1, true);
+  }, [isGuestAuthenticated, runAdvanceQueueTrack, setRadioPositionMs]);
 
-  const handleRadioTogglePlay = useCallback(() => {
+  const handleRadioPrevTrack = useCallback(() => {
+    void runRadioPrevTrack();
+  }, [runRadioPrevTrack]);
+
+  const runRadioTogglePlay = useCallback((): boolean => {
     const queue = getActiveQueueList();
     const targetTrack =
       activeRadioTrack ??
@@ -674,7 +766,7 @@ export const RadioEngine = memo(function RadioEngine({
       queue[0] ??
       null;
     const targetUrl = getTrackEmbedTarget(targetTrack);
-    if (!isGuestAuthenticated || !targetTrack || !targetUrl) return;
+    if (!isGuestAuthenticated || !targetTrack || !targetUrl) return false;
     unlockPwaAudioSession();
 
     clearPendingRetryTimer();
@@ -689,7 +781,7 @@ export const RadioEngine = memo(function RadioEngine({
       if (widget && radioWidgetReadyRef.current) {
         widget.pause();
       }
-      return;
+      return true;
     }
 
     if (radioCurrentTrackIdRef.current !== targetTrack.id) {
@@ -707,8 +799,9 @@ export const RadioEngine = memo(function RadioEngine({
       lastPlayAttemptAtRef.current = Date.now();
       playConfirmedProgressRef.current = false;
       setRadioIsLoadingTrack(true);
+      setRadioLoadAttemptSeq((s) => s + 1);
       widget.play();
-      return;
+      return true;
     }
 
     radioPendingAutoPlayRef.current = true;
@@ -720,6 +813,7 @@ export const RadioEngine = memo(function RadioEngine({
     } else {
       loadTrackIntoWidget(targetUrl, true);
     }
+    return true;
   }, [
     isGuestAuthenticated,
     activeRadioTrack,
@@ -734,6 +828,10 @@ export const RadioEngine = memo(function RadioEngine({
     setRadioMinimizedEligible,
     setRadioPlayerError,
   ]);
+
+  const handleRadioTogglePlay = useCallback(() => {
+    void runRadioTogglePlay();
+  }, [runRadioTogglePlay]);
 
   const handleRadioSeekTo = useCallback(
     (ms: number) => {
@@ -786,18 +884,23 @@ export const RadioEngine = memo(function RadioEngine({
     });
   }, [setRadioIsMuted]);
 
-  const handleRadioStationChange = useCallback(
-    (nextStation: RadioStationId) => {
+  const runRadioStationChange = useCallback(
+    (nextStation: RadioStationId, forceSync = false): boolean => {
+      if (!isGuestAuthenticated) return false;
       const nextScope: RadioPlaybackScope =
         radioPlaybackScopeRef.current === 'saved' ? 'repertoire' : radioPlaybackScopeRef.current;
       setRadioPlaybackScope(nextScope);
       radioPlaybackScopeRef.current = nextScope;
 
-      if (nextStation === activeRadioStationRef.current) return;
+      if (!forceSync && nextStation === activeRadioStationRef.current) return true;
       activeRadioStationRef.current = nextStation;
       setActiveRadioStation(nextStation);
       setRadioPlayerError(null);
       consecutiveErrorsRef.current = 0;
+
+      if (allRadioTracksRef.current.length === 0) {
+        return false;
+      }
 
       const nextList =
         nextScope === 'wave'
@@ -809,12 +912,13 @@ export const RadioEngine = memo(function RadioEngine({
           radioWidgetRef.current.pause();
         }
         radioPendingAutoPlayRef.current = false;
+        radioCurrentTrackIdRef.current = null;
         setRadioCurrentTrackId(null);
         setRadioIsPlaying(false);
         setRadioIsLoadingTrack(false);
         setRadioPositionMs(0);
         setRadioDurationMs(0);
-        return;
+        return true;
       }
 
       const firstTrack = nextList[0];
@@ -830,10 +934,11 @@ export const RadioEngine = memo(function RadioEngine({
       if (isGuestAuthenticated && targetUrl) {
         if (!radioBootstrapSrcRef.current) {
           bootstrapRadioIframe(targetUrl, shouldAutoPlay);
-          return;
+          return true;
         }
         loadTrackIntoWidget(targetUrl, shouldAutoPlay);
       }
+      return true;
     },
     [
       activeSection,
@@ -852,19 +957,29 @@ export const RadioEngine = memo(function RadioEngine({
     ]
   );
 
-  const handleRadioScopeChange = useCallback(
-    (nextScope: RadioPlaybackScope) => {
-      if (nextScope === radioPlaybackScopeRef.current) return;
+  const handleRadioStationChange = useCallback(
+    (nextStation: RadioStationId) => {
+      void runRadioStationChange(nextStation);
+    },
+    [runRadioStationChange]
+  );
+
+  const runRadioScopeChange = useCallback(
+    (nextScope: RadioPlaybackScope, forceSync = false): boolean => {
+      if (!isGuestAuthenticated) return false;
+      if (!forceSync && nextScope === radioPlaybackScopeRef.current) return true;
       setRadioPlaybackScope(nextScope);
       radioPlaybackScopeRef.current = nextScope;
       setRadioPlayerError(null);
 
       const nextList = getActiveQueueList(nextScope);
-      if (nextList.length === 0) return;
+      if (nextList.length === 0) {
+        return allRadioTracksRef.current.length > 0;
+      }
 
       const curId = radioCurrentTrackIdRef.current;
       if (curId && nextList.some((t) => t.id === curId)) {
-        return;
+        return true;
       }
 
       const firstTrack = nextList[0];
@@ -877,10 +992,11 @@ export const RadioEngine = memo(function RadioEngine({
           if (shouldAutoPlay) {
             bootstrapRadioIframe(targetUrl, true);
           }
-          return;
+          return true;
         }
         loadTrackIntoWidget(targetUrl, shouldAutoPlay);
       }
+      return true;
     },
     [
       isGuestAuthenticated,
@@ -892,6 +1008,13 @@ export const RadioEngine = memo(function RadioEngine({
       setRadioPlaybackScope,
       setRadioPlayerError,
     ]
+  );
+
+  const handleRadioScopeChange = useCallback(
+    (nextScope: RadioPlaybackScope) => {
+      void runRadioScopeChange(nextScope);
+    },
+    [runRadioScopeChange]
   );
 
   const handleRadioTracksUpdated = useCallback(
@@ -1015,6 +1138,10 @@ export const RadioEngine = memo(function RadioEngine({
   ]);
 
   useEffect(() => {
+    if (!isGuestAuthenticated) {
+      resetRadioHandlersToDefault();
+      return;
+    }
     const nextHandlers = {
       selectTrack: handleRadioSelectTrack,
       nextTrack: handleRadioNextTrack,
@@ -1029,31 +1156,8 @@ export const RadioEngine = memo(function RadioEngine({
       notifyTracksUpdated: handleRadioTracksUpdated,
     };
     setHandlers(nextHandlers);
-    const pending = consumePendingRadioActions();
-    if (pending.length > 0) {
-      for (const action of pending) {
-        if (action.type === 'changeStation') {
-          nextHandlers.changeStation(action.station);
-        } else if (action.type === 'changePlaybackScope') {
-          nextHandlers.changePlaybackScope(action.scope);
-        } else if (action.type === 'selectTrack') {
-          nextHandlers.selectTrack(action.trackId, action.autoPlay, action.scope);
-        } else if (action.type === 'nextTrack') {
-          nextHandlers.nextTrack();
-        } else if (action.type === 'prevTrack') {
-          nextHandlers.prevTrack();
-        } else if (action.type === 'togglePlay') {
-          nextHandlers.togglePlay();
-        } else if (action.type === 'notifyTracksUpdated') {
-          nextHandlers.notifyTracksUpdated(
-            action.nextAllTracks,
-            action.activateTrackId,
-            action.targetStation
-          );
-        }
-      }
-    }
   }, [
+    isGuestAuthenticated,
     setHandlers,
     handleRadioSelectTrack,
     handleRadioNextTrack,
@@ -1068,10 +1172,62 @@ export const RadioEngine = memo(function RadioEngine({
     handleRadioTracksUpdated,
   ]);
 
+  useEffect(() => {
+    return () => {
+      resetRadioHandlersToDefault();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isGuestAuthenticated) return;
+    const pending = consumePendingRadioActions();
+    if (pending.length === 0) return;
+
+    const failed: PendingRadioAction[] = [];
+    for (const action of pending) {
+      let executed = true;
+      if (action.type === 'changeStation') {
+        executed = runRadioStationChange(action.station, true);
+      } else if (action.type === 'changePlaybackScope') {
+        executed = runRadioScopeChange(action.scope, true);
+      } else if (action.type === 'selectTrack') {
+        executed = runRadioSelectTrack(action.trackId, action.autoPlay, action.scope);
+      } else if (action.type === 'nextTrack') {
+        executed = runAdvanceQueueTrack(1, true);
+      } else if (action.type === 'prevTrack') {
+        executed = runRadioPrevTrack();
+      } else if (action.type === 'togglePlay') {
+        executed = runRadioTogglePlay();
+      } else if (action.type === 'notifyTracksUpdated') {
+        handleRadioTracksUpdated(
+          action.nextAllTracks,
+          action.activateTrackId,
+          action.targetStation
+        );
+        executed = true;
+      }
+      if (!executed) {
+        failed.push(action);
+      }
+    }
+    if (failed.length > 0) {
+      restorePendingRadioActions(failed);
+    }
+  }, [
+    isGuestAuthenticated,
+    allRadioTracks,
+    savedRadioTracks,
+    runRadioStationChange,
+    runRadioScopeChange,
+    runRadioSelectTrack,
+    runAdvanceQueueTrack,
+    runRadioPrevTrack,
+    runRadioTogglePlay,
+    handleRadioTracksUpdated,
+  ]);
+
   const handleRadioAutoAdvanceRef = useRef(handleRadioAutoAdvance);
   handleRadioAutoAdvanceRef.current = handleRadioAutoAdvance;
-  const loadTrackIntoWidgetRef = useRef(loadTrackIntoWidget);
-  loadTrackIntoWidgetRef.current = loadTrackIntoWidget;
   const hydrateTrackWaveformRef = useRef(hydrateTrackWaveform);
   hydrateTrackWaveformRef.current = hydrateTrackWaveform;
   const getActiveQueueListRef = useRef(getActiveQueueList);
@@ -1160,6 +1316,12 @@ export const RadioEngine = memo(function RadioEngine({
   useEffect(() => {
     if (!isGuestAuthenticated) {
       clearPendingRetryTimer();
+      clearLoadInProgressTimer();
+      activeLoadSeqRef.current += 1;
+      loadStallRetryCountRef.current = 0;
+      loadStallRetryInProgressRef.current = false;
+      radioLoadInProgressRef.current = false;
+      radioIframeInitialUrlRef.current = null;
       radioWidgetRef.current = null;
       radioWidgetReadyRef.current = false;
       radioLoadedUrlRef.current = null;
@@ -1203,8 +1365,13 @@ export const RadioEngine = memo(function RadioEngine({
       return;
     }
 
+    if (radioCurrentTrackIdRef.current !== radioCurrentTrackId) {
+      return;
+    }
+
     if (!radioCurrentTrackId || !activeScopeList.some((t) => t.id === radioCurrentTrackId)) {
       const nextTrack = activeScopeList[0];
+      radioCurrentTrackIdRef.current = nextTrack.id;
       setRadioCurrentTrackId(nextTrack.id);
       if (radioIsPlayingRef.current) {
         const targetUrl = getTrackEmbedTarget(nextTrack);
@@ -1221,6 +1388,7 @@ export const RadioEngine = memo(function RadioEngine({
     radioPlaybackScope,
     radioCurrentTrackId,
     clearPendingRetryTimer,
+    clearLoadInProgressTimer,
     getTrackEmbedTarget,
     loadTrackIntoWidget,
     setRadioBootstrapSrc,
@@ -1256,7 +1424,13 @@ export const RadioEngine = memo(function RadioEngine({
       );
     }, 9500);
     return () => window.clearTimeout(timer);
-  }, [radioIsLoadingTrack, setRadioIsLoadingTrack, setRadioPlayerError]);
+  }, [
+    radioIsLoadingTrack,
+    radioCurrentTrackId,
+    radioLoadAttemptSeq,
+    setRadioIsLoadingTrack,
+    setRadioPlayerError,
+  ]);
 
   // Bootstrap hidden SoundCloud player lazily on entering #radio or requesting playback
   useEffect(() => {
@@ -1358,7 +1532,8 @@ export const RadioEngine = memo(function RadioEngine({
             void hydrateTrackWaveformRef.current(desired.id, widget);
           }
           const desiredUrl = getTrackEmbedTarget(desired);
-          if (desiredUrl && desiredUrl !== radioLoadedUrlRef.current) {
+          const currentIframeUrl = radioIframeInitialUrlRef.current ?? radioLoadedUrlRef.current;
+          if (desiredUrl && desiredUrl !== currentIframeUrl) {
             loadTrackIntoWidgetRef.current(
               desiredUrl,
               radioPendingAutoPlayRef.current && !userInitiatedPauseRef.current
@@ -1595,7 +1770,10 @@ export const RadioEngine = memo(function RadioEngine({
     return () => {
       cancelled = true;
       clearPendingRetryTimer();
+      clearLoadInProgressTimer();
       clearVolumeVerifyTimers();
+      activeLoadSeqRef.current += 1;
+      radioLoadInProgressRef.current = false;
       radioWidgetReadyRef.current = false;
       if (widget && scEvents) {
         try {
@@ -1615,6 +1793,7 @@ export const RadioEngine = memo(function RadioEngine({
     isGuestAuthenticated,
     radioBootstrapSrc,
     applyWidgetVolume,
+    clearLoadInProgressTimer,
     clearPendingRetryTimer,
     clearVolumeVerifyTimers,
     getTrackEmbedTarget,

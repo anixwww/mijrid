@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAuthStore } from '../store/useAuthStore.ts';
 import { useRadioStore } from '../store/useRadioStore.ts';
 
@@ -42,6 +42,8 @@ export function useRadioListenersSync({ getGuestToken }: UseRadioListenersSyncOp
   getGuestTokenRef.current = getGuestToken;
 
   const wsRef = useRef<WebSocket | null>(null);
+  const [isWsOpen, setIsWsOpen] = useState(false);
+  const wasWsOpenRef = useRef(false);
   const clientIdRef = useRef<string>('');
   if (!clientIdRef.current) {
     clientIdRef.current = getOrCreateRadioClientId();
@@ -102,6 +104,8 @@ export function useRadioListenersSync({ getGuestToken }: UseRadioListenersSyncOp
           return;
         }
         attempt = 0;
+        wasWsOpenRef.current = true;
+        setIsWsOpen(true);
         void sendPresenceState(socket);
 
         if (pingTimer !== null) {
@@ -133,6 +137,7 @@ export function useRadioListenersSync({ getGuestToken }: UseRadioListenersSyncOp
         if (wsRef.current === socket) {
           wsRef.current = null;
         }
+        setIsWsOpen(false);
         if (pingTimer !== null) {
           window.clearInterval(pingTimer);
           pingTimer = null;
@@ -172,6 +177,7 @@ export function useRadioListenersSync({ getGuestToken }: UseRadioListenersSyncOp
 
     return () => {
       unmounted = true;
+      wasWsOpenRef.current = false;
       window.removeEventListener('pagehide', handlePageHide);
       if (reconnectTimer !== null) {
         window.clearTimeout(reconnectTimer);
@@ -258,4 +264,63 @@ export function useRadioListenersSync({ getGuestToken }: UseRadioListenersSyncOp
       cancelled = true;
     };
   }, [isListening, guestUid, setRadioListenersCount]);
+
+  useEffect(() => {
+    if (!isListening || isWsOpen) return;
+    let cancelled = false;
+
+    const sendHttpHeartbeat = async () => {
+      if (cancelled) return;
+      const socket = wsRef.current;
+      if (socket && socket.readyState === WebSocket.OPEN) return;
+
+      let token: string | null = null;
+      if (guestUidRef.current) {
+        try {
+          token = await getGuestTokenRef.current(false);
+        } catch {
+          token = null;
+        }
+      }
+      if (cancelled) return;
+      const latestSocket = wsRef.current;
+      if (latestSocket && latestSocket.readyState === WebSocket.OPEN) return;
+
+      try {
+        const res = await fetch('/api/radio/listeners', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          },
+          body: JSON.stringify({
+            listening: true,
+            clientId: clientIdRef.current,
+          }),
+        });
+        if (res.ok && !cancelled) {
+          const data = (await res.json()) as { count?: number };
+          if (typeof data.count === 'number') {
+            setRadioListenersCount(data.count);
+          }
+        }
+      } catch {
+        // Ignore HTTP heartbeat errors
+      }
+    };
+
+    if (wasWsOpenRef.current) {
+      wasWsOpenRef.current = false;
+      void sendHttpHeartbeat();
+    }
+
+    const heartbeatTimer = window.setInterval(() => {
+      void sendHttpHeartbeat();
+    }, 25_000);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(heartbeatTimer);
+    };
+  }, [isListening, isWsOpen, setRadioListenersCount]);
 }
