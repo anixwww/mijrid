@@ -1,11 +1,12 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { ArrowUpRight, Crown, SendHorizontal, User } from 'lucide-react';
+import { ArrowUpRight, Crown, Heart, Music, Pause, Play, SendHorizontal } from 'lucide-react';
 import type {
   ChatMessageAttachment,
   ChatMetaState,
   ChatMutedUserEntry,
   GlobalChatMessage,
   GuestUser,
+  RadioTrack,
   UserLeaderboardResponse,
   UserTopBadges,
 } from '../types.ts';
@@ -24,7 +25,7 @@ import {
 } from '../utils/chatFirestore.ts';
 import { LEADERBOARD_REFRESH_EVENT } from '../utils/pendingPayments.ts';
 import { useAllRadioTracks } from '../utils/radioSelectors.ts';
-import { extractSafeApiError, fetchJsonWithRetry } from '../utils/safeFetchJson.ts';
+import { fetchJsonWithRetry } from '../utils/safeFetchJson.ts';
 import {
   AttachmentBadgeIcon,
   ChatAvatar,
@@ -37,29 +38,34 @@ import { UserRankBadges } from './UserRankBadges.tsx';
 interface HeroCommunityHubProps {
   guestUser: GuestUser;
   isAdmin: boolean;
+  showChat?: boolean;
   getGuestToken?: (forceRefresh?: boolean) => Promise<string | null>;
   onOpenChat: () => void;
   onOpenLeaderboard: () => void;
   onOpenRadio: () => void;
 }
 
-type LeaderboardTab = 'activity' | 'donors';
+type SongStationFilter = 'all' | 'indie' | 'electronic';
 
-function LeaderboardMiniAvatar({ photoUrl }: { photoUrl?: string }) {
+function TrackMiniArtwork({ artworkUrl, isActive, isPlaying }: {
+  artworkUrl?: string;
+  isActive: boolean;
+  isPlaying: boolean;
+}) {
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {
     setFailed(false);
-  }, [photoUrl]);
+  }, [artworkUrl]);
 
   return (
-    <span className="w-6 h-6 rounded-full bg-ink/8 dark:bg-white/10 inline-flex items-center justify-center overflow-hidden text-ink-muted dark:text-silver shrink-0">
-      {photoUrl && !failed ? (
+    <span className="relative w-7 h-7 rounded-md bg-ink/8 dark:bg-white/8 inline-flex items-center justify-center overflow-hidden text-ink-muted dark:text-silver shrink-0">
+      {artworkUrl && !failed ? (
         <img
-          src={photoUrl}
+          src={artworkUrl}
           alt=""
-          width={24}
-          height={24}
+          width={28}
+          height={28}
           loading="lazy"
           decoding="async"
           referrerPolicy="no-referrer"
@@ -67,8 +73,22 @@ function LeaderboardMiniAvatar({ photoUrl }: { photoUrl?: string }) {
           className="w-full h-full object-cover"
         />
       ) : (
-        <User className="w-3 h-3 opacity-75" aria-hidden="true" />
+        <Music className="w-3.5 h-3.5 opacity-70" aria-hidden="true" />
       )}
+      <span
+        aria-hidden="true"
+        className={`absolute inset-0 bg-black/45 text-white flex items-center justify-center transition-opacity ${
+          isActive
+            ? 'opacity-100'
+            : 'opacity-0 group-hover/song:opacity-100 group-focus-visible/song:opacity-100'
+        }`}
+      >
+        {isActive && isPlaying ? (
+          <Pause className="w-3 h-3 fill-current" />
+        ) : (
+          <Play className="w-3 h-3 fill-current translate-x-[0.5px]" />
+        )}
+      </span>
     </span>
   );
 }
@@ -83,6 +103,7 @@ function getRankNumberClass(rank: number): string {
 export const HeroCommunityHub = memo(function HeroCommunityHub({
   guestUser,
   isAdmin,
+  showChat = true,
   getGuestToken,
   onOpenChat,
   onOpenLeaderboard,
@@ -92,13 +113,15 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   const setActiveSection = useUiStore((s) => s.setActiveSection);
   const setDeepLinkItemId = useUiStore((s) => s.setDeepLinkItemId);
   const selectRadioTrack = useRadioStore((s) => s.handlers.selectTrack);
+  const toggleRadioPlay = useRadioStore((s) => s.handlers.togglePlay);
   const changeRadioStation = useRadioStore((s) => s.handlers.changeStation);
+  const radioCurrentTrackId = useRadioStore((s) => s.radioCurrentTrackId);
+  const radioIsPlaying = useRadioStore((s) => s.radioIsPlaying);
   const allRadioTracks = useAllRadioTracks();
 
   const initialCache = useMemo(() => getCachedGlobalChatState(), []);
   const [messages, setMessages] = useState<GlobalChatMessage[]>(initialCache.messages);
   const [loadingChat, setLoadingChat] = useState(initialCache.messages.length === 0);
-  const [onlineCount, setOnlineCount] = useState<number>(0);
   const [draft, setDraft] = useState('');
   const [chatError, setChatError] = useState<string | null>(null);
   const [slowModeCooldownSec, setSlowModeCooldownSec] = useState(0);
@@ -106,10 +129,8 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   const [liveBadges, setLiveBadges] = useState<UserTopBadges | undefined>(guestUser.badges);
   const [savedDonorText, setSavedDonorText] = useState<string>(guestUser.donorChatText || '');
 
-  const [leaderboardTab, setLeaderboardTab] = useState<LeaderboardTab>('activity');
-  const [leaderboard, setLeaderboard] = useState<UserLeaderboardResponse | null>(null);
-  const [loadingLeaderboard, setLoadingLeaderboard] = useState(true);
-  const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
+  const [songStationFilter, setSongStationFilter] = useState<SongStationFilter>('all');
+  const [topDonors, setTopDonors] = useState<UserLeaderboardResponse['donors']>([]);
 
   const listContainerRef = useRef<HTMLDivElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -126,8 +147,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
 
   const getGuestTokenRef = useRef(getGuestToken);
   getGuestTokenRef.current = getGuestToken;
-  const guestUserRef = useRef(guestUser);
-  guestUserRef.current = guestUser;
 
   const resolveToken = useCallback(async (forceRefresh = false): Promise<string | null> => {
     const token = await getGuestTokenRef.current?.(forceRefresh).catch(() => null);
@@ -254,7 +273,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   const mergeIncomingRef = useRef(mergeIncomingMessages);
   mergeIncomingRef.current = mergeIncomingMessages;
 
-  // Countdown slow-mode cooldown
   useEffect(() => {
     if (slowModeCooldownSec <= 0) return;
     const timer = window.setInterval(() => {
@@ -263,8 +281,8 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
     return () => window.clearInterval(timer);
   }, [slowModeCooldownSec]);
 
-  // Sync chat messages via Firestore + snapshot + WebSocket (pauses when full GlobalChatModal is open)
   useEffect(() => {
+    if (!showChat) return;
     if (chatModalOpen) {
       const cached = getCachedGlobalChatState();
       if (cached.messages.length > 0) {
@@ -333,9 +351,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
             authorMetaByUidRef.current,
             json.chatMeta
           );
-        }
-        if (typeof json.onlineCount === 'number') {
-          setOnlineCount(Math.max(1, json.onlineCount));
         }
         if (json.currentUserBadges !== undefined) {
           setLiveBadges(json.currentUserBadges);
@@ -421,14 +436,6 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
             if (payload.chatMeta) {
               chatMetaRef.current = payload.chatMeta;
             }
-            if (typeof payload.onlineCount === 'number') {
-              setOnlineCount(Math.max(1, payload.onlineCount));
-            }
-            return;
-          }
-
-          if (payload.type === 'chat:presence' && typeof payload.onlineCount === 'number') {
-            setOnlineCount(Math.max(1, payload.onlineCount));
             return;
           }
 
@@ -579,10 +586,11 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
         wsRef.current = null;
       }
     };
-  }, [chatModalOpen, clearPendingTimer, resolveToken, scrollChatToBottom]);
+  }, [showChat, chatModalOpen, clearPendingTimer, resolveToken, scrollChatToBottom]);
 
-  // Fetch Top-10 Leaderboard
-  const fetchLeaderboard = useCallback(async () => {
+  // Fetch Top-10 Donors for the semi-transparent marquee above chat
+  const fetchTopDonors = useCallback(async () => {
+    if (!showChat) return;
     try {
       const token = await resolveToken();
       const headers: Record<string, string> = {};
@@ -593,35 +601,31 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
         cache: 'no-store',
         retries: 1,
       });
-      if (!result.ok || !result.data) {
-        throw new Error(extractSafeApiError(result, 'Не вдалося завантажити рейтинг'));
+      if (result.ok && result.data && Array.isArray(result.data.donors)) {
+        setTopDonors(result.data.donors.slice(0, 10));
       }
-      setLeaderboard(result.data);
-      setLeaderboardError(null);
-    } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : 'Не вдалося завантажити рейтинг';
-      setLeaderboardError(msg);
-    } finally {
-      setLoadingLeaderboard(false);
+    } catch {
+      // Ignore transient leaderboard fetch failures for optional marquee
     }
-  }, [resolveToken]);
+  }, [resolveToken, showChat]);
 
   useEffect(() => {
-    void fetchLeaderboard();
+    if (!showChat) return;
+    void fetchTopDonors();
     const onRefresh = () => {
-      void fetchLeaderboard();
+      void fetchTopDonors();
     };
     window.addEventListener(LEADERBOARD_REFRESH_EVENT, onRefresh);
     const interval = window.setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void fetchLeaderboard();
+        void fetchTopDonors();
       }
     }, 30000);
     return () => {
       window.removeEventListener(LEADERBOARD_REFRESH_EVENT, onRefresh);
       window.clearInterval(interval);
     };
-  }, [fetchLeaderboard]);
+  }, [fetchTopDonors, showChat]);
 
   const sendViaHttp = async (params: {
     id: string;
@@ -829,6 +833,19 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
     [allRadioTracks, changeRadioStation, onOpenRadio, selectRadioTrack, setActiveSection, setDeepLinkItemId]
   );
 
+  const handlePlayTopSong = useCallback(
+    (track: RadioTrack) => {
+      if (radioCurrentTrackId === track.id) {
+        toggleRadioPlay();
+        return;
+      }
+      const targetStation = track.station === 'electronic' ? 'electronic' : 'indie';
+      changeRadioStation(targetStation);
+      selectRadioTrack(track.id, true, 'wave');
+    },
+    [changeRadioStation, radioCurrentTrackId, selectRadioTrack, toggleRadioPlay]
+  );
+
   const handleChatScroll = useCallback(() => {
     const el = listContainerRef.current;
     if (!el) return;
@@ -837,25 +854,114 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   }, []);
 
   const visibleMessages = useMemo(() => messages.slice(-60), [messages]);
-  const topActivity = useMemo(() => (leaderboard?.activity ?? []).slice(0, 10), [leaderboard]);
-  const topDonors = useMemo(() => (leaderboard?.donors ?? []).slice(0, 10), [leaderboard]);
+
+  const topSongs = useMemo(() => {
+    const filtered =
+      songStationFilter === 'all'
+        ? allRadioTracks
+        : allRadioTracks.filter(
+            (t) => (t.station === 'electronic' ? 'electronic' : 'indie') === songStationFilter
+          );
+
+    return [...filtered]
+      .sort((a, b) => {
+        const likesDiff = Number(b.likesCount || 0) - Number(a.likesCount || 0);
+        if (likesDiff !== 0) return likesDiff;
+        const orderDiff = (a.order ?? 0) - (b.order ?? 0);
+        if (orderDiff !== 0) return orderDiff;
+        return a.id.localeCompare(b.id);
+      })
+      .slice(0, 10);
+  }, [allRadioTracks, songStationFilter]);
+
+  // Repeat donors smoothly inside one half so short lists still fill the marquee seamlessly
+  const marqueeHalfDonors = useMemo(() => {
+    if (topDonors.length === 0) return [];
+    const repeatCount = topDonors.length < 4 ? Math.ceil(6 / topDonors.length) : 1;
+    const repeated: Array<{ key: string; entry: UserLeaderboardResponse['donors'][number] }> = [];
+    for (let r = 0; r < repeatCount; r += 1) {
+      for (const entry of topDonors) {
+        repeated.push({ key: `${r}-${entry.id}`, entry });
+      }
+    }
+    return repeated;
+  }, [topDonors]);
+
+  const marqueeDurationSec = Math.max(24, marqueeHalfDonors.length * 4.5);
 
   return (
-    <div className="relative z-10 w-full max-w-5xl mx-auto px-3 sm:px-6 pt-3 sm:pt-4 pb-6 sm:pb-8">
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] gap-7 lg:gap-10 items-start">
-        {/* Global Chat (Frameless & Simplified) */}
+    <div
+      className={`relative z-10 w-full max-w-5xl mx-auto px-3 sm:px-6 ${
+        showChat ? 'pt-3 sm:pt-4 pb-6 sm:pb-8' : 'pt-6 sm:pt-7 pb-2'
+      }`}
+    >
+      <div
+        className={
+          showChat
+            ? 'grid grid-cols-1 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] gap-7 lg:gap-10 items-start'
+            : 'w-full'
+        }
+      >
+        {/* Global Chat (with semi-transparent Top-10 Donors marquee right above it) */}
+        {showChat && (
         <div className="min-w-0 flex flex-col">
+          {marqueeHalfDonors.length > 0 && (
+            <button
+              type="button"
+              onClick={onOpenLeaderboard}
+              aria-label="Топ-10 донатерів — відкрити рейтинг"
+              title="Топ-10 донатерів"
+              className="group/donors relative w-full overflow-hidden mb-2 py-1 text-left bg-transparent border-0 opacity-55 hover:opacity-90 transition-opacity duration-200 cursor-pointer [mask-image:linear-gradient(to_right,transparent,black_5%,black_95%,transparent)]"
+            >
+              <div
+                style={{ '--donor-marquee-duration': `${marqueeDurationSec}s` } as React.CSSProperties}
+                className="hero-donor-marquee flex w-max items-center text-[11.5px] text-pine-night dark:text-cream/85 whitespace-nowrap"
+              >
+                <div className="flex items-center gap-4 pr-4">
+                  <span className="inline-flex items-center gap-1 text-rose-600/85 dark:text-rose-300/85 font-medium">
+                    <Heart className="w-3 h-3 fill-current" aria-hidden="true" />
+                    <span>Топ-10 донатів:</span>
+                  </span>
+                  {marqueeHalfDonors.map(({ key, entry }) => (
+                    <span key={`a-${key}`} className="inline-flex items-center gap-1.5">
+                      <span className="font-mono text-[11px] tabular-nums opacity-75">
+                        #{entry.rank}
+                      </span>
+                      <span className="font-medium">{entry.displayName}</span>
+                      <span className="font-mono tabular-nums opacity-80">
+                        · {entry.totalAmountUah.toLocaleString('uk-UA')} ₴
+                      </span>
+                    </span>
+                  ))}
+                </div>
+                <div
+                  aria-hidden="true"
+                  className="hero-donor-marquee-dup flex items-center gap-4 pr-4"
+                >
+                  <span className="inline-flex items-center gap-1 text-rose-600/85 dark:text-rose-300/85 font-medium">
+                    <Heart className="w-3 h-3 fill-current" aria-hidden="true" />
+                    <span>Топ-10 донатів:</span>
+                  </span>
+                  {marqueeHalfDonors.map(({ key, entry }) => (
+                    <span key={`b-${key}`} className="inline-flex items-center gap-1.5">
+                      <span className="font-mono text-[11px] tabular-nums opacity-75">
+                        #{entry.rank}
+                      </span>
+                      <span className="font-medium">{entry.displayName}</span>
+                      <span className="font-mono tabular-nums opacity-80">
+                        · {entry.totalAmountUah.toLocaleString('uk-UA')} ₴
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </button>
+          )}
+
           <div className="flex items-center justify-between gap-3 pb-2 border-b border-ink/10 dark:border-white/10">
-            <div className="flex items-baseline gap-2 min-w-0">
-              <h2 className="text-sm sm:text-[15px] font-semibold text-pine-night dark:text-cream tracking-tight whitespace-nowrap">
-                Глобальний чат
-              </h2>
-              {onlineCount > 0 && (
-                <span className="text-xs text-ink-muted dark:text-parchment/70 tabular-nums whitespace-nowrap">
-                  · {onlineCount} онлайн
-                </span>
-              )}
-            </div>
+            <h2 className="text-sm sm:text-[15px] font-semibold text-pine-night dark:text-cream tracking-tight whitespace-nowrap">
+              Глобальний чат
+            </h2>
             <button
               type="button"
               onClick={onOpenChat}
@@ -976,164 +1082,117 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
             <p className="mt-1 text-xs text-red-600 dark:text-red-400">{chatError}</p>
           )}
         </div>
+        )}
 
-        {/* Top-10 Leaderboard (Frameless & Simplified) */}
+        {/* Top-10 Songs (Frameless & Simplified) */}
         <div className="min-w-0 flex flex-col">
           <div className="flex items-center justify-between gap-2 pb-2 border-b border-ink/10 dark:border-white/10">
             <h2 className="text-sm sm:text-[15px] font-semibold text-pine-night dark:text-cream tracking-tight whitespace-nowrap">
-              Рейтинг топ-10
+              Топ-10 пісень
             </h2>
 
             <div className="flex items-center gap-3 shrink-0">
-              <div className="flex items-center gap-2.5 text-xs" role="tablist" aria-label="Категорія рейтингу">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={leaderboardTab === 'activity'}
-                  onClick={() => setLeaderboardTab('activity')}
-                  className={`py-1 transition-colors whitespace-nowrap cursor-pointer ${
-                    leaderboardTab === 'activity'
-                      ? 'font-semibold text-pine-night dark:text-cream underline underline-offset-4'
-                      : 'text-ink-muted dark:text-parchment/60 hover:text-pine-night dark:hover:text-cream'
-                  }`}
-                >
-                  Активність
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={leaderboardTab === 'donors'}
-                  onClick={() => setLeaderboardTab('donors')}
-                  className={`py-1 transition-colors whitespace-nowrap cursor-pointer ${
-                    leaderboardTab === 'donors'
-                      ? 'font-semibold text-pine-night dark:text-cream underline underline-offset-4'
-                      : 'text-ink-muted dark:text-parchment/60 hover:text-pine-night dark:hover:text-cream'
-                  }`}
-                >
-                  Донатери
-                </button>
+              <div className="flex items-center gap-2 text-xs" role="tablist" aria-label="Хвиля радіо">
+                {(
+                  [
+                    { id: 'all', label: 'Усі' },
+                    { id: 'indie', label: 'Інді' },
+                    { id: 'electronic', label: 'Електроніка' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={songStationFilter === tab.id}
+                    onClick={() => setSongStationFilter(tab.id)}
+                    className={`py-1 transition-colors whitespace-nowrap cursor-pointer ${
+                      songStationFilter === tab.id
+                        ? 'font-semibold text-pine-night dark:text-cream underline underline-offset-4'
+                        : 'text-ink-muted dark:text-parchment/60 hover:text-pine-night dark:hover:text-cream'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
               </div>
 
               <button
                 type="button"
-                onClick={onOpenLeaderboard}
-                aria-label="Відкрити повний рейтинг"
+                onClick={onOpenRadio}
+                aria-label="Відкрити радіо"
                 className="inline-flex items-center gap-0.5 py-1 text-xs font-medium text-ink-muted dark:text-parchment/80 hover:text-pine-night dark:hover:text-cream transition-colors whitespace-nowrap cursor-pointer"
               >
-                <span>Усі</span>
+                <span>Радіо</span>
                 <ArrowUpRight className="w-3.5 h-3.5" strokeWidth={1.8} />
               </button>
             </div>
           </div>
 
           <div className="py-2">
-            {loadingLeaderboard && !leaderboard ? (
+            {topSongs.length === 0 ? (
               <p className="py-10 text-center text-xs text-ink-muted dark:text-parchment/60">
-                Завантаження рейтингу...
+                Список треків завантажується...
               </p>
-            ) : leaderboardError && !leaderboard ? (
-              <div className="py-8 text-center space-y-2">
-                <p className="text-xs text-red-600 dark:text-red-400">{leaderboardError}</p>
-                <button
-                  type="button"
-                  onClick={() => void fetchLeaderboard()}
-                  className="text-xs font-medium text-pine-night dark:text-cream underline underline-offset-2 cursor-pointer"
-                >
-                  Спробувати знову
-                </button>
-              </div>
-            ) : leaderboardTab === 'activity' ? (
-              topActivity.length === 0 ? (
-                <p className="py-10 text-center text-xs text-ink-muted dark:text-parchment/60">
-                  Ще немає активності учасників
-                </p>
-              ) : (
-                <ol className="space-y-0.5">
-                  {topActivity.map((item) => {
-                    const isCurrent = Boolean(
-                      (leaderboard?.currentUserUid && leaderboard.currentUserUid === item.uid) ||
-                        guestUser.uid === item.uid ||
-                        (guestUser.firebaseUid && guestUser.firebaseUid === item.uid)
-                    );
-                    return (
-                      <li
-                        key={item.uid}
-                        className={`flex items-center justify-between gap-2.5 py-1.5 px-1.5 rounded-md transition-colors ${
-                          isCurrent
-                            ? 'bg-ink/[0.05] dark:bg-white/[0.06]'
+            ) : (
+              <ol className="space-y-0.5">
+                {topSongs.map((track, index) => {
+                  const rank = index + 1;
+                  const isActive = radioCurrentTrackId === track.id;
+                  const likes = Number(track.likesCount || 0);
+                  return (
+                    <li key={track.id}>
+                      <button
+                        type="button"
+                        onClick={() => handlePlayTopSong(track)}
+                        className={`group/song w-full flex items-center justify-between gap-2.5 py-1.5 px-1.5 rounded-md text-left transition-colors cursor-pointer ${
+                          isActive
+                            ? 'bg-ink/[0.06] dark:bg-white/[0.07]'
                             : 'hover:bg-ink/[0.03] dark:hover:bg-white/[0.03]'
                         }`}
                       >
                         <div className="flex items-center gap-2 min-w-0 flex-1">
                           <span
                             className={`w-5 text-xs font-mono tabular-nums text-right shrink-0 ${getRankNumberClass(
-                              item.rank
+                              rank
                             )}`}
                           >
-                            {item.rank}
+                            {rank}
                           </span>
-                          <LeaderboardMiniAvatar photoUrl={item.photoUrl} />
-                          <span className="text-[13px] font-medium text-pine-night dark:text-cream truncate">
-                            {item.displayName}
-                          </span>
-                          <UserRankBadges badges={item.badges} size="xs" />
-                          {isCurrent && (
-                            <span className="text-[11px] text-pine dark:text-emerald-300 shrink-0">
-                              · ви
-                            </span>
-                          )}
+                          <TrackMiniArtwork
+                            artworkUrl={track.artworkUrl}
+                            isActive={isActive}
+                            isPlaying={radioIsPlaying}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <p
+                              className={`text-[13px] font-medium truncate ${
+                                isActive
+                                  ? 'text-pine dark:text-emerald-300'
+                                  : 'text-pine-night dark:text-cream'
+                              }`}
+                            >
+                              {track.title}
+                            </p>
+                            {track.artist && (
+                              <p className="text-[11px] text-ink-muted dark:text-parchment/65 truncate">
+                                {track.artist}
+                              </p>
+                            )}
+                          </div>
                         </div>
-                        <span className="text-xs font-mono tabular-nums text-ink-muted dark:text-parchment whitespace-nowrap shrink-0">
-                          {item.points} б.
+                        <span className="inline-flex items-center gap-1 text-xs font-mono tabular-nums text-ink-muted dark:text-parchment/80 whitespace-nowrap shrink-0">
+                          <Heart
+                            className={`w-3 h-3 ${
+                              track.isLiked
+                                ? 'text-rose-500 fill-rose-500'
+                                : 'opacity-65'
+                            }`}
+                            aria-hidden="true"
+                          />
+                          <span>{likes}</span>
                         </span>
-                      </li>
-                    );
-                  })}
-                </ol>
-              )
-            ) : topDonors.length === 0 ? (
-              <p className="py-10 text-center text-xs text-ink-muted dark:text-parchment/60">
-                Ще немає зареєстрованих донатів
-              </p>
-            ) : (
-              <ol className="space-y-0.5">
-                {topDonors.map((item) => {
-                  const isCurrent = Boolean(
-                    item.guestUid &&
-                      (item.guestUid === guestUser.uid ||
-                        (guestUser.firebaseUid && item.guestUid === guestUser.firebaseUid))
-                  );
-                  return (
-                    <li
-                      key={item.id}
-                      className={`flex items-center justify-between gap-2.5 py-1.5 px-1.5 rounded-md transition-colors ${
-                        isCurrent
-                          ? 'bg-ink/[0.05] dark:bg-white/[0.06]'
-                          : 'hover:bg-ink/[0.03] dark:hover:bg-white/[0.03]'
-                      }`}
-                    >
-                      <div className="flex items-center gap-2 min-w-0 flex-1">
-                        <span
-                          className={`w-5 text-xs font-mono tabular-nums text-right shrink-0 ${getRankNumberClass(
-                            item.rank
-                          )}`}
-                        >
-                          {item.rank}
-                        </span>
-                        <LeaderboardMiniAvatar photoUrl={item.photoUrl} />
-                        <span className="text-[13px] font-medium text-pine-night dark:text-cream truncate">
-                          {item.displayName}
-                        </span>
-                        <UserRankBadges badges={item.badges} size="xs" />
-                        {isCurrent && (
-                          <span className="text-[11px] text-pine dark:text-emerald-300 shrink-0">
-                            · ви
-                          </span>
-                        )}
-                      </div>
-                      <span className="text-xs font-mono tabular-nums text-ink-muted dark:text-parchment whitespace-nowrap shrink-0">
-                        {item.totalAmountUah.toLocaleString('uk-UA')} ₴
-                      </span>
+                      </button>
                     </li>
                   );
                 })}

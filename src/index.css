@@ -606,6 +606,26 @@ html.dark .prose-quote-marker:hover {
   transform-origin: center;
 }
 
+@keyframes heroDonorMarquee {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(-50%, 0, 0);
+  }
+}
+
+.hero-donor-marquee {
+  animation: heroDonorMarquee var(--donor-marquee-duration, 34s) linear infinite;
+  will-change: transform;
+}
+
+@media (hover: hover) {
+  .group\/donors:hover .hero-donor-marquee {
+    animation-play-state: paused;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .festive-bulb-twinkle,
   .poetry-nebula-primary,
@@ -615,11 +635,13 @@ html.dark .prose-quote-marker:hover {
   .heart-bloom-ring,
   .heart-bloom-petal,
   .counter-pop-bump,
-  .vitrine-poem-scroll {
+  .vitrine-poem-scroll,
+  .hero-donor-marquee {
     animation: none;
     transform: none;
   }
-  .vitrine-poem-scroll-dup {
+  .vitrine-poem-scroll-dup,
+  .hero-donor-marquee-dup {
     display: none;
   }
   .heart-bloom-ring,

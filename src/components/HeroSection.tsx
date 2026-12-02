@@ -809,13 +809,14 @@ export const HeroSection = memo(function HeroSection({
         <Suspense
           fallback={
             <div className="relative z-10 w-full max-w-5xl mx-auto px-3 sm:px-6 py-10 text-xs text-ink-muted dark:text-parchment/60">
-              Завантаження чату та рейтингу...
+              Завантаження чату і топ-10...
             </div>
           }
         >
           <HeroCommunityHub
             guestUser={guestUser}
             isAdmin={isAdmin}
+            showChat
             getGuestToken={getGuestToken}
             onOpenChat={onOpenChat}
             onOpenLeaderboard={onOpenLeaderboard}
@@ -823,40 +824,56 @@ export const HeroSection = memo(function HeroSection({
           />
         </Suspense>
       ) : (
-        /* Author Identity & Full-Width Frameless Gallery */
-        <div className="relative z-10 w-full flex flex-col items-center">
-          <m.div
-            initial={{ opacity: 0, y: 22 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1] }}
-            className="w-full max-w-4xl mx-auto px-4 sm:px-6 pt-6 sm:pt-8 pb-6 sm:pb-8 flex flex-col items-center text-center"
-          >
-            <h1 onClick={handleColophonTap} className="flex flex-col items-center">
-              <span className="sr-only">Андрій Даньків</span>
-              <SignatureLogo />
-            </h1>
-          </m.div>
+        <>
+          {/* Author Identity & Full-Width Frameless Gallery */}
+          <div className="relative z-10 w-full flex flex-col items-center">
+            <m.div
+              initial={{ opacity: 0, y: 22 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.36, ease: [0.16, 1, 0.3, 1] }}
+              className="w-full max-w-4xl mx-auto px-4 sm:px-6 pt-6 sm:pt-8 pb-6 sm:pb-8 flex flex-col items-center text-center"
+            >
+              <h1 onClick={handleColophonTap} className="flex flex-col items-center">
+                <span className="sr-only">Андрій Даньків</span>
+                <SignatureLogo />
+              </h1>
+            </m.div>
 
-          {/* Full-Width Frameless Author Photo Gallery */}
-          <m.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ duration: 0.42, delay: 0.14, ease: [0.16, 1, 0.3, 1] }}
-            className="group relative z-10 w-full h-[340px] sm:h-[440px] md:h-[520px] lg:h-[580px] overflow-hidden select-none"
-          >
-            {galleryPhotos.length > 1 ? (
-              <Suspense fallback={firstPhotoElement}>
-                <HeroGalleryCarousel
-                  photos={galleryPhotos}
-                  pausedByModal={activeModal !== null}
-                  onPhotoFailed={handleMarkPhotoFailed}
-                />
-              </Suspense>
-            ) : (
-              firstPhotoElement
-            )}
-          </m.div>
-        </div>
+            {/* Full-Width Frameless Author Photo Gallery */}
+            <m.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.42, delay: 0.14, ease: [0.16, 1, 0.3, 1] }}
+              className="group relative z-10 w-full h-[340px] sm:h-[440px] md:h-[520px] lg:h-[580px] overflow-hidden select-none"
+            >
+              {galleryPhotos.length > 1 ? (
+                <Suspense fallback={firstPhotoElement}>
+                  <HeroGalleryCarousel
+                    photos={galleryPhotos}
+                    pausedByModal={activeModal !== null}
+                    onPhotoFailed={handleMarkPhotoFailed}
+                  />
+                </Suspense>
+              ) : (
+                firstPhotoElement
+              )}
+            </m.div>
+          </div>
+
+          {guestUser && (
+            <Suspense fallback={null}>
+              <HeroCommunityHub
+                guestUser={guestUser}
+                isAdmin={isAdmin}
+                showChat={false}
+                getGuestToken={getGuestToken}
+                onOpenChat={onOpenChat}
+                onOpenLeaderboard={onOpenLeaderboard}
+                onOpenRadio={onOpenRadio}
+              />
+            </Suspense>
+          )}
+        </>
       )}
 
       {/* Home Repeaters, Quick Actions, Store Highlights & Latest Feedback */}

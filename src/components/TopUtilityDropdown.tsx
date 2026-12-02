@@ -1706,18 +1706,18 @@ export function TopUtilityDropdown({
                         </span>
                         <div className="min-w-0">
                           <p className="text-xs font-semibold text-ink dark:text-cream truncate">
-                            Чат та рейтинг
+                            Чат
                           </p>
                           <p className="text-[11px] text-ink-muted dark:text-parchment truncate">
                             {homeCommunityHubEnabled
                               ? 'На головній замість лого'
-                              : 'Показано лого і галерею'}
+                              : 'Вимкнено · лого і галерея'}
                           </p>
                         </div>
                       </div>
                       <ToggleSwitchControl
                         checked={homeCommunityHubEnabled}
-                        label="Показувати чат та рейтинг на головній"
+                        label="Увімкнути або вимкнути чат на головній"
                         onToggle={handleToggleHomeCommunityHub}
                       />
                     </div>

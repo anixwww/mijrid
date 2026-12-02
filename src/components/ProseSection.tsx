@@ -1375,6 +1375,66 @@ export const ProseSection = memo(function ProseSection({
       <div>
         <h2 className="sr-only">Проза</h2>
 
+        <AnimatePresence initial={false}>
+          {proseSourceTab === 'author' && authorProse.length > 0 && proseTelegramDiscountPercent > 0 && tgBannerVisible && (
+            <m.div
+              key="prose-tg-discount-banner"
+              initial={{ opacity: 0, y: -8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8, height: 0, marginBottom: 0 }}
+              transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+              className="mb-4 relative overflow-hidden rounded-2xl bg-gradient-to-r from-pine-dark via-[#224A32] to-[#142A1D] dark:from-night-card dark:via-night-surface dark:to-night-panel text-white shadow-lg"
+            >
+              <div
+                aria-hidden="true"
+                style={{
+                  background: 'radial-gradient(circle, rgba(58, 117, 82, 0.28) 0%, transparent 72%)',
+                }}
+                className="absolute -right-6 -bottom-6 w-40 h-40 rounded-full pointer-events-none"
+              />
+              <div className="relative p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3.5">
+                <div className="min-w-0 pr-6 sm:pr-0">
+                  <p className="font-serif text-sm sm:text-base font-semibold tracking-tight text-white">
+                    {`Знижка −${proseTelegramDiscountPercent}% у Прозі для підписників Telegram`}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  {onOpenTelegramModal && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        dismissTgBanner();
+                        onOpenTelegramModal();
+                      }}
+                      className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white text-pine-dark dark:bg-silver dark:text-night text-xs font-semibold shadow-md hover:opacity-95 active:scale-[0.97] transition-all duration-150 cursor-pointer shrink-0 whitespace-nowrap"
+                    >
+                      <span>Підтвердити підписку</span>
+                      <ExternalLink className="w-3.5 h-3.5 opacity-70" strokeWidth={2} />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={dismissTgBanner}
+                    aria-label="Приховати сповіщення"
+                    className="w-8 h-8 rounded-lg hover:bg-white/10 text-white/75 hover:text-white flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+              <div aria-hidden="true" className="h-[2px] w-full bg-white/5 overflow-hidden">
+                <m.div
+                  initial={{ scaleX: 1 }}
+                  animate={{ scaleX: 0 }}
+                  transition={{ duration: PROSE_TG_BANNER_AUTO_HIDE_MS / 1000, ease: 'linear' }}
+                  style={{ transformOrigin: 'left' }}
+                  className="h-full w-full bg-silver/50"
+                />
+              </div>
+            </m.div>
+          )}
+        </AnimatePresence>
+
         <div className="mb-4 flex items-center justify-between gap-2">
           <div
             role="tablist"
@@ -1463,65 +1523,6 @@ export const ProseSection = memo(function ProseSection({
           <EmptySectionState />
         ) : (
           <>
-            <AnimatePresence initial={false}>
-              {proseSourceTab === 'author' && proseTelegramDiscountPercent > 0 && tgBannerVisible && (
-                <m.div
-                  key="prose-tg-discount-banner"
-                  initial={{ opacity: 0, y: -8 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -8, height: 0, marginBottom: 0 }}
-                  transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-                  className="mb-6 relative overflow-hidden rounded-2xl bg-gradient-to-r from-pine-dark via-[#224A32] to-[#142A1D] dark:from-night-card dark:via-night-surface dark:to-night-panel text-white shadow-lg"
-                >
-                  <div
-                    aria-hidden="true"
-                    style={{
-                      background: 'radial-gradient(circle, rgba(58, 117, 82, 0.28) 0%, transparent 72%)',
-                    }}
-                    className="absolute -right-6 -bottom-6 w-40 h-40 rounded-full pointer-events-none"
-                  />
-                  <div className="relative p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3.5">
-                    <div className="min-w-0 pr-6 sm:pr-0">
-                      <p className="font-serif text-sm sm:text-base font-semibold tracking-tight text-white">
-                        {`Знижка −${proseTelegramDiscountPercent}% у Прозі для підписників Telegram`}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      {onOpenTelegramModal && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            dismissTgBanner();
-                            onOpenTelegramModal();
-                          }}
-                          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-white text-pine-dark dark:bg-silver dark:text-night text-xs font-semibold shadow-md hover:opacity-95 active:scale-[0.97] transition-all duration-150 cursor-pointer shrink-0 whitespace-nowrap"
-                        >
-                          <span>Підтвердити підписку</span>
-                          <ExternalLink className="w-3.5 h-3.5 opacity-70" strokeWidth={2} />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={dismissTgBanner}
-                        aria-label="Приховати сповіщення"
-                        className="w-8 h-8 rounded-lg hover:bg-white/10 text-white/75 hover:text-white flex items-center justify-center transition-colors shrink-0 cursor-pointer"
-                      >
-                        <X className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                  <div aria-hidden="true" className="h-[2px] w-full bg-white/5 overflow-hidden">
-                    <m.div
-                      initial={{ scaleX: 1 }}
-                      animate={{ scaleX: 0 }}
-                      transition={{ duration: PROSE_TG_BANNER_AUTO_HIDE_MS / 1000, ease: 'linear' }}
-                      style={{ transformOrigin: 'left' }}
-                      className="h-full w-full bg-silver/50"
-                    />
-                  </div>
-                </m.div>
-              )}
-            </AnimatePresence>
 
             <div
               className={`mb-6 flex flex-nowrap items-center gap-1.5 sm:gap-3 overflow-x-auto sm:overflow-visible [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${
