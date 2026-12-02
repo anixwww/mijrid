@@ -17,7 +17,6 @@ import {
   Pencil,
   RefreshCw,
   Trash2,
-  Trophy,
   Table,
   User,
   UserX,
@@ -1101,56 +1100,7 @@ export function TopUtilityDropdown({
           </button>
         )}
 
-        {guestUser && onOpenLeaderboard && (
-          <button
-            type="button"
-            onClick={onOpenLeaderboard}
-            aria-label="Рейтинг активності та донатерів"
-            title="Рейтинг активності та донатерів"
-            className="group relative touch-surface inline-flex items-center justify-center w-[38px] sm:w-[40px] h-[38px] sm:h-[40px] rounded-xl bg-[linear-gradient(135deg,#1A1104_0%,#2C1C07_50%,#3A230A_100%)] text-[#FDE68A] shadow-[0_6px_16px_-6px_rgba(26,17,4,0.82),0_0_14px_-4px_rgba(245,158,11,0.4),inset_0_1px_0_rgba(255,255,255,0.2)] hover:shadow-[0_8px_20px_-6px_rgba(26,17,4,0.92),0_0_20px_-2px_rgba(251,191,36,0.58),inset_0_1px_0_rgba(255,255,255,0.3)] hover:scale-105 active:scale-[0.94] transition-all duration-200 cursor-pointer shrink-0"
-          >
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 rounded-xl overflow-hidden"
-            >
-              <span
-                style={{
-                  background: 'radial-gradient(circle, rgba(245, 158, 11, 0.38) 0%, transparent 72%)',
-                }}
-                className="absolute -left-2 -top-2 w-8 h-8 rounded-full opacity-85 group-hover:opacity-100 transition-opacity duration-300"
-              />
-              <span
-                style={{
-                  background: 'radial-gradient(circle, rgba(217, 119, 6, 0.3) 0%, transparent 72%)',
-                }}
-                className="absolute -right-2 -bottom-2 w-8 h-8 rounded-full opacity-85 group-hover:opacity-100 transition-opacity duration-300"
-              />
-              <svg
-                viewBox="0 0 40 40"
-                fill="none"
-                className="absolute inset-0 w-full h-full opacity-80 group-hover:opacity-100 transition-opacity duration-300"
-              >
-                <circle cx="8" cy="9" r="0.65" fill="#FEF3C7" opacity="0.8" />
-                <circle cx="32" cy="8" r="0.8" fill="#FDE68A" opacity="0.9" className="animate-pulse" />
-                <circle cx="10" cy="31" r="0.6" fill="#FCD34D" opacity="0.65" />
-                <circle cx="31" cy="32" r="0.7" fill="#FBBF24" opacity="0.75" />
-              </svg>
-              <span className="absolute inset-0 -translate-x-full group-hover:translate-x-full transition-transform duration-700 ease-out bg-gradient-to-r from-transparent via-white/15 to-transparent" />
-            </span>
-            <Trophy
-              className="relative z-10 w-[18px] h-[18px] transition-transform duration-300 group-hover:rotate-6 group-hover:scale-110"
-              strokeWidth={1.85}
-            />
-            {isAdmin && unreadDonationsCount > 0 && (
-              <span
-                aria-hidden="true"
-                className="absolute -top-1 -right-1 z-20 min-w-[18px] h-[18px] px-1 rounded-full bg-emerald-500 text-white text-[10px] font-bold flex items-center justify-center tabular-nums shadow-xs animate-bounce"
-              >
-                {unreadDonationsCount}
-              </span>
-            )}
-          </button>
-        )}
+
         {/* Burger Menu Controls */}
         <div className="relative inline-flex shrink-0 items-center gap-1 p-1 bg-paper-sand dark:bg-night-card rounded-xl">
           <div ref={menuWrapperRef} className="relative inline-flex items-center">

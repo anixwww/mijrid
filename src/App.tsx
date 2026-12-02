@@ -855,6 +855,12 @@ export default function App() {
     trackClick('header:radio', 'Кнопка радіо', 'section');
     handleNavigate('radio');
   }, [handleNavigate]);
+  const handleOpenLikedRadioStable = useCallback(() => {
+    if (!useAuthStore.getState().guestUser) return;
+    trackClick('header:liked_radio', 'Кнопка вподобаного радіо', 'section');
+    useRadioStore.getState().setRadioPlaybackScope('saved');
+    handleNavigate('radio');
+  }, [handleNavigate]);
   const handleOpenDrawerFromNav = useCallback(
     (tab?: 'cart' | 'library') => {
       if (tab) setDrawerTab(tab);
@@ -965,6 +971,7 @@ export default function App() {
                   hasUnreadReply={hasUnreadReply}
                   unreadChatMentionsCount={unreadChatMentionsCount}
                   onOpenRadio={handleOpenRadioStable}
+                  onOpenLikedRadio={handleOpenLikedRadioStable}
                   onOpenWeeklyMusic={handleOpenWeeklyMusicStable}
                   onLogout={handleLogoutGuest}
                   renderShowcase={(quickActionsNode) => (

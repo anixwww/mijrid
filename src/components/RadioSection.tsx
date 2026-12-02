@@ -240,6 +240,11 @@ export const RadioSection = memo(function RadioSection({
     } else if (playbackScope === 'repertoire') {
       setWaveViewMode('repertoire');
     }
+    if (playbackScope === 'saved') {
+      setBrowseTab('saved');
+    } else if (playbackScope === 'repertoire' || playbackScope === 'wave') {
+      setBrowseTab('stream');
+    }
   }, [playbackScope]);
 
   const indieRepertoireResult = useMemo(

@@ -49,9 +49,11 @@ interface HeroCommunityHubProps {
   onOpenChat?: () => void;
   onOpenLeaderboard: () => void;
   onOpenRadio: () => void;
+  onOpenWeeklyMusic?: () => void;
+  onOpenLikedRadio?: () => void;
 }
 
-type SongStationFilter = 'all' | 'indie' | 'electronic';
+
 
 function TrackMiniArtwork({ artworkUrl, isActive, isPlaying }: {
   artworkUrl?: string;
@@ -114,6 +116,8 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   onOpenChat: _onOpenChat,
   onOpenLeaderboard,
   onOpenRadio,
+  onOpenWeeklyMusic,
+  onOpenLikedRadio,
 }: HeroCommunityHubProps) {
   const chatModalOpen = useUiStore((s) => s.chatOpen);
   const setActiveSection = useUiStore((s) => s.setActiveSection);
@@ -135,7 +139,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   const [liveBadges, setLiveBadges] = useState<UserTopBadges | undefined>(guestUser.badges);
   const [savedDonorText, setSavedDonorText] = useState<string>(guestUser.donorChatText || '');
 
-  const [songStationFilter, setSongStationFilter] = useState<SongStationFilter>('all');
+
   const [topDonors, setTopDonors] = useState<UserLeaderboardResponse['donors']>([]);
   const [topActivity, setTopActivity] = useState<UserLeaderboardResponse['activity']>([]);
 
@@ -875,14 +879,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
   const visibleMessages = useMemo(() => messages.slice(-60), [messages]);
 
   const topSongs = useMemo(() => {
-    const filtered =
-      songStationFilter === 'all'
-        ? allRadioTracks
-        : allRadioTracks.filter(
-            (t) => (t.station === 'electronic' ? 'electronic' : 'indie') === songStationFilter
-          );
-
-    return [...filtered]
+    return [...allRadioTracks]
       .sort((a, b) => {
         const likesDiff = Number(b.likesCount || 0) - Number(a.likesCount || 0);
         if (likesDiff !== 0) return likesDiff;
@@ -891,7 +888,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
         return a.id.localeCompare(b.id);
       })
       .slice(0, 10);
-  }, [allRadioTracks, songStationFilter]);
+  }, [allRadioTracks]);
 
   // Combine Top 3 Activity and Top 3 Donors for the marquee items
   const marqueeItems = useMemo(() => {
@@ -899,14 +896,14 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
     for (const act of topActivity.slice(0, 3)) {
       list.push({
         key: `act-${act.uid}`,
-        text: `Топ активність #${act.rank}: ${act.displayName} · ${act.points} балів`,
+        text: `Активність #${act.rank}: ${act.displayName} · ${act.points} балів`,
         icon: 'activity',
       });
     }
     for (const don of topDonors.slice(0, 3)) {
       list.push({
         key: `don-${don.id}`,
-        text: `Топ донат #${don.rank}: ${don.displayName} · ${don.totalAmountUah.toLocaleString('uk-UA')} ₴`,
+        text: `Донати #${don.rank}: ${don.displayName} · ${don.totalAmountUah.toLocaleString('uk-UA')} ₴`,
         icon: 'donation',
       });
     }
@@ -915,7 +912,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
 
   const marqueeHalfItems = useMemo(() => {
     if (marqueeItems.length === 0) return [];
-    const repeatCount = marqueeItems.length < 4 ? Math.ceil(6 / marqueeItems.length) : 1;
+    const repeatCount = marqueeItems.length < 6 ? Math.ceil(12 / marqueeItems.length) : 2;
     const repeated: Array<{ key: string; item: (typeof marqueeItems)[number] }> = [];
     for (let r = 0; r < repeatCount; r += 1) {
       for (const item of marqueeItems) {
@@ -925,7 +922,7 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
     return repeated;
   }, [marqueeItems]);
 
-  const marqueeDurationSec = Math.max(24, marqueeHalfItems.length * 5);
+  const marqueeDurationSec = Math.max(18, marqueeHalfItems.length * 4);
 
   return (
     <div
@@ -1157,31 +1154,28 @@ export const HeroCommunityHub = memo(function HeroCommunityHub({
               ТОП-10
             </h2>
 
-            <div className="flex items-center gap-3 shrink-0">
-              <div className="flex items-center gap-2 text-xs" role="tablist" aria-label="Хвиля радіо">
-                {(
-                  [
-                    { id: 'all', label: 'Усі' },
-                    { id: 'indie', label: 'Інді' },
-                    { id: 'electronic', label: 'Електроніка' },
-                  ] as const
-                ).map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={songStationFilter === tab.id}
-                    onClick={() => setSongStationFilter(tab.id)}
-                    className={`py-1 transition-colors whitespace-nowrap cursor-pointer ${
-                      songStationFilter === tab.id
-                        ? 'font-semibold text-pine-night dark:text-cream underline underline-offset-4'
-                        : 'text-ink-muted dark:text-parchment/60 hover:text-pine-night dark:hover:text-cream'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
+            <div className="flex items-center gap-3">
+              {onOpenWeeklyMusic && (
+                <button
+                  type="button"
+                  onClick={onOpenWeeklyMusic}
+                  aria-label="Відкрити музичні плейлисти"
+                  className="inline-flex items-center gap-0.5 py-1 text-xs font-medium text-ink-muted dark:text-parchment/80 hover:text-pine-night dark:hover:text-cream transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <span>Плейлисти</span>
+                </button>
+              )}
+
+              {onOpenLikedRadio && (
+                <button
+                  type="button"
+                  onClick={onOpenLikedRadio}
+                  aria-label="Відкрити вподобані треки"
+                  className="inline-flex items-center gap-0.5 py-1 text-xs font-medium text-ink-muted dark:text-parchment/80 hover:text-pine-night dark:hover:text-cream transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <span>Вподобано</span>
+                </button>
+              )}
 
               <button
                 type="button"

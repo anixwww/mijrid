@@ -3,7 +3,6 @@ import {
   LayoutDashboard,
   LogIn,
   Menu,
-  Trophy,
 } from 'lucide-react';
 import { AnimatePresence, m } from 'motion/react';
 import {
@@ -87,6 +86,7 @@ interface HeroSectionProps {
   onOpenChat: () => void;
   onOpenRadio: () => void;
   onOpenWeeklyMusic?: () => void;
+  onOpenLikedRadio?: () => void;
   onLogout?: (mode?: 'lock' | 'forget') => Promise<void> | void;
   hasUnreadReply?: boolean;
   unreadChatMentionsCount?: number;
@@ -290,6 +290,7 @@ export const HeroSection = memo(function HeroSection({
   onOpenChat,
   onOpenRadio,
   onOpenWeeklyMusic,
+  onOpenLikedRadio,
   onLogout,
   hasUnreadReply = false,
   unreadChatMentionsCount = 0,
@@ -375,54 +376,6 @@ export const HeroSection = memo(function HeroSection({
             <LayoutDashboard className="w-[18px] h-[18px]" strokeWidth={1.85} />
           </button>
         )}
-        {guestUser && (
-          <button
-            type="button"
-            onClick={onOpenLeaderboard}
-            aria-label="Рейтинг активності та донатерів"
-            title="Рейтинг активності та донатерів"
-            className="group relative touch-surface inline-flex items-center justify-center w-[38px] sm:w-[40px] h-[38px] sm:h-[40px] rounded-xl bg-[linear-gradient(135deg,#1A1104_0%,#2C1C07_50%,#3A230A_100%)] text-[#FDE68A] shadow-[0_6px_16px_-6px_rgba(26,17,4,0.82),0_0_14px_-4px_rgba(245,158,11,0.4),inset_0_1px_0_rgba(255,255,255,0.2)] hover:shadow-[0_8px_20px_-6px_rgba(26,17,4,0.92),0_0_20px_-2px_rgba(251,191,36,0.58),inset_0_1px_0_rgba(255,255,255,0.3)] hover:scale-105 active:scale-[0.94] transition-all duration-200 cursor-pointer shrink-0"
-          >
-            <span
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 rounded-xl overflow-hidden"
-            >
-              <span
-                style={{
-                  background: 'radial-gradient(circle, rgba(245, 158, 11, 0.38) 0%, transparent 72%)',
-                }}
-                className="absolute -left-2 -top-2 w-8 h-8 rounded-full opacity-85 group-hover:opacity-100 transition-opacity duration-300"
-              />
-              <span
-                style={{
-                  background: 'radial-gradient(circle, rgba(217, 119, 6, 0.3) 0%, transparent 72%)',
-                }}
-                className="absolute -right-2 -bottom-2 w-8 h-8 rounded-full opacity-85 group-hover:opacity-100 transition-opacity duration-300"
-              />
-              <svg
-                viewBox="0 0 40 40"
-                fill="none"
-                className="absolute inset-0 w-full h-full opacity-80 group-hover:opacity-100 transition-opacity duration-300"
-              >
-                <circle cx="8" cy="9" r="0.65" fill="#FEF3C7" opacity="0.8" />
-                <circle cx="32" cy="8" r="0.8" fill="#FDE68A" opacity="0.9" className="animate-pulse" />
-                <circle cx="10" cy="31" r="0.6" fill="#FCD34D" opacity="0.65" />
-                <circle cx="31" cy="32" r="0.7" fill="#FBBF24" opacity="0.75" />
-              </svg>
-              <span className="absolute inset-0 -translate-x-full group-hover:translate-x-full transition-transform duration-700 ease-out bg-gradient-to-r from-transparent via-white/15 to-transparent" />
-            </span>
-            <Trophy
-              className="relative z-10 w-[18px] h-[18px] transition-transform duration-300 group-hover:rotate-6 group-hover:scale-110"
-              strokeWidth={1.85}
-            />
-            {isAdmin && unreadDonationsCount > 0 && (
-              <span
-                aria-hidden="true"
-                className="absolute top-1 right-1 z-20 w-2 h-2 rounded-full bg-red-500 shadow-[0_0_8px_rgba(239,68,68,0.65)] ring-1 ring-paper-sand dark:ring-night-card"
-              />
-            )}
-          </button>
-        )}
         <div className="relative inline-flex shrink-0 items-center p-1 bg-paper-sand dark:bg-night-card rounded-xl">
           <button
             type="button"
@@ -457,96 +410,7 @@ export const HeroSection = memo(function HeroSection({
             role="group"
             aria-label={guestUser ? 'Радіо, підбірки та чат' : 'Акаунт гостя'}
           >
-            {guestUser && (
-              <div className="inline-flex items-center gap-1.5 pr-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    trackClick('header:radio', 'Кнопка радіо', 'section');
-                    onOpenRadio();
-                  }}
-                  aria-label={isRadioPlaying ? 'Радіостанція (в ефірі)' : 'Відкрити радіостанцію'}
-                  title={isRadioPlaying ? 'Радіостанція · В ефірі' : 'Радіостанція автора'}
-                className={`group relative overflow-hidden touch-surface inline-flex items-center justify-center w-[38px] sm:w-[40px] h-[38px] sm:h-[40px] rounded-lg bg-[linear-gradient(135deg,#090D1A_0%,#141B33_50%,#1E1635_100%)] text-[#C7D2FE] shadow-[0_6px_16px_-6px_rgba(10,14,32,0.75),0_0_14px_-4px_rgba(129,140,248,0.38),inset_0_1px_0_rgba(255,255,255,0.18)] hover:shadow-[0_8px_20px_-6px_rgba(10,14,32,0.88),0_0_20px_-2px_rgba(167,139,250,0.55),inset_0_1px_0_rgba(255,255,255,0.28)] hover:scale-105 active:scale-[0.94] transition-all duration-200 shrink-0 cursor-pointer ${
-                  isRadioPlaying ? 'shadow-[0_0_20px_-2px_rgba(167,139,250,0.65)]' : ''
-                }`}
-              >
-                <span
-                  aria-hidden="true"
-                  style={{
-                    background: 'radial-gradient(circle, rgba(99, 102, 241, 0.36) 0%, transparent 72%)',
-                  }}
-                  className="pointer-events-none absolute -left-2 -top-2 w-8 h-8 rounded-full opacity-85 group-hover:opacity-100 transition-opacity duration-300"
-                />
-                <span
-                  aria-hidden="true"
-                  style={{
-                    background: 'radial-gradient(circle, rgba(168, 85, 247, 0.3) 0%, transparent 72%)',
-                  }}
-                  className="pointer-events-none absolute -right-2 -bottom-2 w-8 h-8 rounded-full opacity-85 group-hover:opacity-100 transition-opacity duration-300"
-                />
 
-                <svg
-                  aria-hidden="true"
-                  viewBox="0 0 40 40"
-                  fill="none"
-                  className="pointer-events-none absolute inset-0 w-full h-full opacity-80 group-hover:opacity-100 transition-opacity duration-300"
-                >
-                  <circle cx="8" cy="9" r="0.65" fill="#E0E7FF" opacity="0.75" />
-                  <circle cx="32" cy="8" r="0.8" fill="#FDE68A" opacity="0.85" className="animate-pulse" />
-                  <circle cx="10" cy="31" r="0.6" fill="#C4B5FD" opacity="0.65" />
-                  <circle cx="31" cy="32" r="0.7" fill="#A5B4FC" opacity="0.7" />
-                </svg>
-
-                <span
-                  aria-hidden="true"
-                  className="pointer-events-none absolute inset-0 -translate-x-full group-hover:translate-x-full transition-transform duration-700 ease-out bg-gradient-to-r from-transparent via-white/15 to-transparent"
-                />
-
-                <svg
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth={1.6}
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                  className={`relative z-10 w-[18px] h-[18px] transition-transform duration-300 group-hover:rotate-6 group-hover:scale-110 ${
-                    isRadioPlaying ? 'animate-pulse' : ''
-                  }`}
-                >
-                  <path d="M8.2 10.8 13.7 6.2" />
-                  <path d="M15.3 3.9a2.8 2.8 0 0 1 1.1 3" stroke="#A5B4FC" />
-                  <path d="M16.45 2.25a4.8 4.8 0 0 1 1.9 5.2" stroke="#C4B5FD" opacity="0.85" />
-                  <circle cx="13.7" cy="6.2" r="1.15" fill="#FDE68A" stroke="none" />
-                  <rect
-                    x="4"
-                    y="10.8"
-                    width="16"
-                    height="9.4"
-                    rx="2.4"
-                    className="fill-[#818CF8]/25"
-                  />
-                  <circle
-                    cx="9.2"
-                    cy="15.5"
-                    r="2.2"
-                    className="fill-[#A855F7]/25"
-                  />
-                  <circle cx="9.2" cy="15.5" r="0.65" fill="#E0E7FF" stroke="none" />
-                  <path d="M13.8 14h3.2" />
-                  <path d="M13.8 17h3.2" />
-                </svg>
-              </button>
-              <span
-                aria-label={`Зараз слухають радіо: ${radioListenersCount}`}
-                title={`Зараз слухають радіо: ${radioListenersCount}`}
-                className="text-xs font-medium font-mono tabular-nums text-zinc-600 dark:text-zinc-400 select-none leading-none"
-              >
-                {radioListenersCount}
-              </span>
-            </div>
-            )}
 
             {guestUser && onOpenWeeklyMusic && (
               <button
@@ -821,6 +685,8 @@ export const HeroSection = memo(function HeroSection({
             onOpenChat={onOpenChat}
             onOpenLeaderboard={onOpenLeaderboard}
             onOpenRadio={onOpenRadio}
+            onOpenWeeklyMusic={onOpenWeeklyMusic}
+            onOpenLikedRadio={onOpenLikedRadio}
           />
         </Suspense>
       ) : (
@@ -870,6 +736,8 @@ export const HeroSection = memo(function HeroSection({
                 onOpenChat={onOpenChat}
                 onOpenLeaderboard={onOpenLeaderboard}
                 onOpenRadio={onOpenRadio}
+                onOpenWeeklyMusic={onOpenWeeklyMusic}
+                onOpenLikedRadio={onOpenLikedRadio}
               />
             </Suspense>
           )}
